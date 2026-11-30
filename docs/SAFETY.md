@@ -30,3 +30,5 @@
 Known boundary: an endpoint that denies the documented registry write is skipped and reported. The manager does not seize ownership or broaden its ACL. This is safer than forcing installation at the cost of not supporting every vendor driver.
 
 Application-specific processing is outside this stack's control. Enabling suppression in both this system-wide stack and an application can cause double suppression; users should disable one layer if speech quality degrades. Shared-mode applications that disable system effects, WASAPI exclusive mode, and ASIO bypass the APO path. Raw-mode capture is closed on filtered microphones by no longer advertising it; between Windows rebuilding a microphone (replug, boot) and the watcher reacting, an application that opens it can still obtain a raw stream.
+
+Known boundary: virtual microphones from other noise-removal apps, such as NVIDIA Broadcast, are capture endpoints and are filtered like any other, so speech can pass through both products' suppression. Setup detects NVIDIA Broadcast and warns (a silent setup only logs it) but changes nothing; users should run one or the other, or turn filtering off from the tray icon.

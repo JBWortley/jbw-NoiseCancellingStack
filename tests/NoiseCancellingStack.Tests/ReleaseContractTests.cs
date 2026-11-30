@@ -151,6 +151,68 @@ public sealed class ReleaseContractTests
         Assert.Contains("double suppression", changelog, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void Installer_WarnsAboutNvidiaBroadcastOnlyWhenInteractive()
+    {
+        var installer = Read("installer", "NoiseCancellingStack.iss");
+        var start = installer.IndexOf("BEGIN NVIDIA Broadcast coexistence warning", StringComparison.Ordinal);
+        var end = installer.IndexOf("END NVIDIA Broadcast coexistence warning", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start, "The NVIDIA Broadcast warning must stay in one delimited block.");
+        var block = installer[start..end];
+
+        // Detection: uninstall entries in both registry views, the program, and the virtual microphone.
+        Assert.Contains("'NVIDIA Broadcast'", block, StringComparison.Ordinal);
+        Assert.Contains(@"'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'", block, StringComparison.Ordinal);
+        Assert.Contains("RegGetSubkeyNames(RootKey, UninstallKeysRoot, Names)", block, StringComparison.Ordinal);
+        Assert.Contains("FindNvidiaBroadcastUninstallEntries(HKLM64,", block, StringComparison.Ordinal);
+        Assert.Contains("FindNvidiaBroadcastUninstallEntries(HKLM32,", block, StringComparison.Ordinal);
+        Assert.Contains(@"{commonpf64}\NVIDIA Corporation\NVIDIA Broadcast", block, StringComparison.Ordinal);
+        // The virtual microphone is read with the same registry names the manager uses.
+        Assert.Contains($"'{ProductConstants.CaptureRoot}'", block, StringComparison.Ordinal);
+        Assert.Contains($"'{ProductConstants.DeviceName}'", block, StringComparison.Ordinal);
+
+        // The warning explains the risk and the tray switch, and runs before installation.
+        Assert.Contains("process your voice more than once", block, StringComparison.Ordinal);
+        Assert.Contains("\"Filter microphones\"", block, StringComparison.Ordinal);
+        Assert.Contains("Result := ConfirmNvidiaBroadcastCoexistence();", block, StringComparison.Ordinal);
+        Assert.Single(installer.Split("function InitializeSetup(", StringSplitOptions.None).Skip(1));
+
+        // It is always logged, and a silent setup exits before the message box and is never blocked.
+        var log = block.IndexOf("Log('NVIDIA Broadcast detected", StringComparison.Ordinal);
+        var silent = block.IndexOf("if WizardSilent() then", StringComparison.Ordinal);
+        var silentExit = block.IndexOf("exit;", silent, StringComparison.Ordinal);
+        var prompt = block.IndexOf("MsgBox(NvidiaBroadcastWarningText()", StringComparison.Ordinal);
+        Assert.True(log >= 0 && log < silent, "Detection must be logged before the silent-mode check.");
+        Assert.True(silent >= 0 && silentExit > silent && silentExit < prompt, "A silent setup must exit before the warning is shown.");
+        Assert.Single(block.Split("MsgBox(", StringSplitOptions.None).Skip(1));
+    }
+
+    [Fact]
+    public void Documentation_ExplainsRunningAlongsideNvidiaBroadcast()
+    {
+        var readme = Read("README.md");
+        var compatibility = readme.IndexOf("## Application compatibility", StringComparison.Ordinal);
+        var start = readme.IndexOf("## Running alongside NVIDIA Broadcast", StringComparison.Ordinal);
+        Assert.True(compatibility >= 0 && start > compatibility, "The coexistence section must follow Application compatibility.");
+        var next = readme.IndexOf("\n## ", start + 1, StringComparison.Ordinal);
+        var section = next < 0 ? readme[start..] : readme[start..next];
+        foreach (var expected in new[]
+        {
+            "Microphone (NVIDIA Broadcast)", "Speakers (NVIDIA Broadcast)", "Microphone FILTERED (NVIDIA Broadcast)",
+            "Double processing", "Echo cancellation", "Latency", "one or the other", "**Filter microphones**", "Setup shows a warning",
+        })
+        {
+            Assert.Contains(expected, section, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("NVIDIA Broadcast", Read("docs", "SAFETY.md"), StringComparison.Ordinal);
+        var changelog = Read("CHANGELOG.md");
+        var patch = changelog.IndexOf("## 1.2.1", StringComparison.Ordinal);
+        var minor = changelog.IndexOf("## 1.2.0", StringComparison.Ordinal);
+        Assert.True(patch >= 0 && patch < minor, "1.2.1 must be the newest changelog section.");
+        Assert.Contains("NVIDIA Broadcast", changelog[patch..minor], StringComparison.Ordinal);
+    }
+
     private static string Read(params string[] parts) => File.ReadAllText(Path(parts));
 
     private static string Path(params string[] parts) =>

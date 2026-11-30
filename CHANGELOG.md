@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1 (unreleased)
+
+- Setup warns before installing when it finds NVIDIA Broadcast (its uninstall entry, its program, or its virtual microphone). The stack also filters Broadcast's virtual microphone, so running both can process speech more than once: double suppression, metallic speech, lost quiet syllables, and added latency. Setup can be cancelled at the warning; a silent setup only logs it. The README's "Running alongside NVIDIA Broadcast" section explains the options, including turning **Filter microphones** off from the tray icon.
+
 ## 1.2.0 (unreleased)
 
 - Added Windows 11 acoustic echo cancellation: a project-built capture mode effect (MFX) runs WebRTC AEC3 against the speaker reference that Windows supplies, before Equalizer APO's noise suppression.

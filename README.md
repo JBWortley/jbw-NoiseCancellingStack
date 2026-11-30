@@ -145,6 +145,13 @@ The installer is currently unsigned, so Windows SmartScreen may display **Unknow
 
 The package is fully offline. If Equalizer APO is absent, setup installs the bundled, hash-pinned 1.4.2 x64 package. If another Equalizer APO version is already present, setup stops instead of silently replacing or downgrading it.
 
+**Equalizer APO's Device Selector.** When setup installs Equalizer APO, Equalizer APO's own installer opens its **Device Selector** window, and it always does, even for a silent install. You do not need to select anything there:
+- Noise Cancelling Stack attaches to every microphone itself afterwards, including any you tick.
+- Leave speakers and headphones unticked. Equalizer APO attaches to whatever you tick there, but Noise Cancelling Stack's configuration only processes microphones, and setup removes Equalizer APO's demo settings (a −6 dB preamp and a bass boost) that would otherwise change every device it is attached to.
+- To take Equalizer APO off a speaker you ticked, reopen **Device Selector** from the Start menu (Equalizer APO folder) and untick it.
+
+There is no microphone selection in Noise Cancelling Stack: every microphone is filtered. Use the tray icon to turn filtering off.
+
 ## Maintenance and recovery
 
 The Start menu provides **Repair all microphones**, **Microphone status**, and **Logs and backups** shortcuts. The equivalent commands from an elevated terminal in the installation directory are:
@@ -155,7 +162,11 @@ NoiseCancellingStack.Manager.exe repair
 NoiseCancellingStack.Manager.exe uninstall
 ```
 
-Exit code `0` means success, `2` means a safe partial result or preserved conflict, and `1` means failure. Repair validates all three native payload hashes and the WebRTC and echo canceller self-tests before changing configuration or endpoints. Re-running the offline installer restores missing or damaged release payloads; a subsequent repair safely converges on the intended state.
+Exit codes:
+- `0`: success.
+- `2`: a safe partial result, or a setting another program changed was left as it is.
+- `3`: uninstall could not restore one of this product's own values. The manager stays installed so repair can recover it.
+- `1`: failure. Repair validates all three native payload hashes and the WebRTC and echo canceller self-tests before changing configuration or endpoints. Re-running the offline installer restores missing or damaged release payloads; a subsequent repair safely converges on the intended state.
 
 ## Safety and rollback
 
@@ -165,7 +176,14 @@ Before every mutating operation, the manager exports the capture-endpoint and Eq
 C:\ProgramData\NoiseCancellingStack
 ```
 
-That directory permits writes only by SYSTEM and Administrators. State is recorded before the first endpoint mutation. During uninstall, a registry value is restored only if it still matches either the project-installed value or its recorded original value. Later changes made by drivers or other audio tools are preserved and reported as conflicts.
+That directory permits writes only by SYSTEM and Administrators. State is recorded before the first endpoint mutation.
+
+During uninstall:
+- **A registry value is restored only if it still matches** either the project-installed value or its recorded original value.
+- **Later changes made by drivers or other audio tools,** such as Equalizer APO's Device Selector, are preserved and reported. They no longer stop the uninstall.
+- **No microphone is left pointing at the echo canceller:** any remaining reference to it is removed before its files are.
+- **The journal of the preserved endpoints is archived** with the backups, so a later installation starts clean.
+- **Uninstall stops** only when one of this product's own values cannot be restored, for example if access is denied.
 
 The existing Equalizer APO configuration is retained. This project owns only a marked include block and `NoiseCancellingStack.txt`. Equalizer APO itself is deliberately left installed during uninstall because another application may depend on it.
 

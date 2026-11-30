@@ -169,6 +169,12 @@ public sealed class OperationReport
     public int Skipped { get; set; }
     public int Conflicts { get; set; }
     public bool ConfigChanged { get; set; }
+    /// <summary>
+    /// Uninstall could not restore one of this product's own values (for example access was denied),
+    /// so the manager, configuration, and journal must stay installed for recovery. Values another
+    /// program changed after installation are conflicts, not this: they are left as they are.
+    /// </summary>
+    public bool RollbackIncomplete { get; set; }
     public List<string> Messages { get; } = [];
     public bool HasWarnings => Skipped > 0 || Conflicts > 0;
 }

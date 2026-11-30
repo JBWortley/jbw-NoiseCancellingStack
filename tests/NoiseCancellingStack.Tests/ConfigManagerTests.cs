@@ -171,6 +171,59 @@ public sealed class ConfigManagerTests
         }
     }
 
+    // config.txt exactly as Equalizer APO 1.4.2 installs it (CRLF, no final newline).
+    private const string EqualizerApoDemoConfig =
+        "Preamp: -6 dB\r\nInclude: example.txt\r\nGraphicEQ: 25 0; 40 0; 63 0; 100 0; 160 0; 250 0; 400 0; 630 0; 1000 0; 1600 0; 2500 0; 4000 0; 6300 0; 10000 0; 16000 0";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]   // a 1.2.0 installation already appended our block after the demo config
+    public void Install_ReplacesEqualizerApoDemoConfigThatWouldChangeEveryDevice(bool alreadyManaged)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"NoiseCancellingStack-tests-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var main = Path.Combine(directory, "config.txt");
+            File.WriteAllText(main, alreadyManaged
+                ? $"{EqualizerApoDemoConfig}\r\n\r\n{ConfigManager.BeginMarker}\r\nInclude: {ConfigManager.ManagedFileName}\r\n{ConfigManager.EndMarker}\r\n"
+                : EqualizerApoDemoConfig);
+
+            ConfigManager.Install(directory, RnNoisePlugin, WebRtcPlugin, Path.Combine(directory, "backups"), new TestLogger());
+
+            var config = File.ReadAllText(main);
+            Assert.DoesNotContain("Preamp", config, StringComparison.Ordinal);
+            Assert.DoesNotContain("example.txt", config, StringComparison.Ordinal);
+            Assert.DoesNotContain("GraphicEQ", config, StringComparison.Ordinal);
+            Assert.Equal(1, Count(config, $"Include: {ConfigManager.ManagedFileName}"));
+            Assert.Single(Directory.GetFiles(Path.Combine(directory, "backups")));   // the original is kept
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Install_KeepsAConfigTheUserEdited()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"NoiseCancellingStack-tests-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var main = Path.Combine(directory, "config.txt");
+            File.WriteAllText(main, EqualizerApoDemoConfig.Replace("-6 dB", "-3 dB", StringComparison.Ordinal));
+
+            ConfigManager.Install(directory, RnNoisePlugin, WebRtcPlugin, Path.Combine(directory, "backups"), new TestLogger());
+
+            Assert.Contains("Preamp: -3 dB", File.ReadAllText(main), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Fact]
     public void BuildDisabledManagedConfig_LoadsNoProcessor()
     {

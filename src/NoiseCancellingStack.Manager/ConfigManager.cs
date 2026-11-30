@@ -30,7 +30,12 @@ public static partial class ConfigManager
         var mainPath = Path.Combine(configDirectory, "config.txt");
         var managedPath = Path.Combine(configDirectory, ManagedFileName);
         var original = File.Exists(mainPath) ? File.ReadAllText(mainPath) : string.Empty;
-        var updatedBase = IsKnownLegacyOnlyConfig(original) ? string.Empty : StripManagedBlock(original);
+        var stripped = StripManagedBlock(original);
+        // Equalizer APO ships a demo config (-6 dB preamp, a bass-boost include, a flat graphic EQ)
+        // that applies to every device it is attached to, speakers included. Left in place it would
+        // make microphones quieter and boosted, and change speakers someone ticked in its Device
+        // Selector. Replace it when it is untouched; a config the user edited is kept.
+        var updatedBase = IsKnownLegacyOnlyConfig(original) || IsEqualizerApoDefaultConfig(stripped) ? string.Empty : stripped;
         var includeBlock = $"{BeginMarker}{Environment.NewLine}Include: {ManagedFileName}{Environment.NewLine}{EndMarker}";
         var updated = AppendBlock(updatedBase, includeBlock);
         var managed = filteringEnabled
@@ -223,6 +228,15 @@ public static partial class ConfigManager
             ? value.Replace("\n", Environment.NewLine, StringComparison.Ordinal) + Environment.NewLine
             : string.Empty;
     }
+
+    // config.txt exactly as Equalizer APO 1.4.2's installer writes it (Setup/config/config.txt).
+    private const string EqualizerApoDefaultConfig =
+        "Preamp: -6 dB\n" +
+        "Include: example.txt\n" +
+        "GraphicEQ: 25 0; 40 0; 63 0; 100 0; 160 0; 250 0; 400 0; 630 0; 1000 0; 1600 0; 2500 0; 4000 0; 6300 0; 10000 0; 16000 0";
+
+    public static bool IsEqualizerApoDefaultConfig(string input) =>
+        string.Equals(input.Replace("\r\n", "\n", StringComparison.Ordinal).Trim(), EqualizerApoDefaultConfig, StringComparison.Ordinal);
 
     public static bool IsKnownLegacyOnlyConfig(string input)
     {

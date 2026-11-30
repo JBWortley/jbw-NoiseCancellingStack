@@ -1,6 +1,13 @@
 # Changelog
 
-## 1.2.0 (unreleased)
+## 1.2.1 (unreleased)
+
+- Fixed: a microphone ticked in Equalizer APO's Device Selector, which Equalizer APO's own installer always opens, was not labelled FILTERED, kept advertising raw capture (so Chromium-based call apps bypassed its filters), and got echo cancellation only in some cases. Such microphones are now tracked like every other filtered microphone. The record never owns an Equalizer APO value and is released if Equalizer APO is taken off the microphone.
+- Fixed: Equalizer APO's untouched demo configuration (−6 dB preamp, bass-boost include, flat graphic EQ) stayed active beside the managed block. It made microphones quieter and changed any speaker ticked in the Device Selector. Setup now replaces it, after backing it up, and keeps a configuration the user edited.
+- Fixed: uninstall was cancelled whenever another program, typically Equalizer APO's Device Selector, had changed a microphone setting after installation. It now leaves those settings as they are, reports them, removes any remaining reference to the echo canceller, archives the journal with the backups, and finishes. It stops (exit code 3) only if one of this product's own values cannot be restored.
+- Setup explains Equalizer APO's Device Selector before it opens: nothing needs to be selected, and speakers should stay unticked.
+
+## 1.2.0 (2026-11-26, pre-release)
 
 - Added Windows 11 acoustic echo cancellation: a project-built capture mode effect (MFX) runs WebRTC AEC3 against the speaker reference that Windows supplies, before Equalizer APO's noise suppression.
 - The echo canceller is attached automatically only on Windows 11 (build 22000+), only to modern endpoints whose MFX slot, MFX mode list, and composite MFX list are unused, and never to headset, handset, or combined hands-free microphones. Existing driver effects are never displaced.

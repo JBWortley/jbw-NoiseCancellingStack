@@ -106,10 +106,11 @@ public sealed class InstallerEngine
         // The watcher would otherwise re-disable raw capture that rollback has just restored.
         MaintenanceTask.StopWatcher(logger);
 
-        var report = new EndpointRegistry(stateStore, logger).DetachOwned(state);
-        // Keep the executable, config, and task available when rollback is incomplete. Removing
-        // them would strand the recovery journal and make the safe next action harder.
-        if (report.HasWarnings)
+        var registry = new EndpointRegistry(stateStore, logger);
+        var report = registry.DetachOwned(state);
+        // Keep the executable, config, and task available only when one of our own values could not
+        // be restored. Removing them then would strand the recovery journal.
+        if (report.RollbackIncomplete)
         {
             logger.Write(
                 "Rollback was incomplete, so the managed configuration and maintenance task were retained for recovery.");
@@ -117,6 +118,20 @@ public sealed class InstallerEngine
             {
                 TryRestartAudio(report);
             }
+            return report;
+        }
+        if (report.Conflicts > 0)
+        {
+            // Values another program changed after installation (typically Equalizer APO's Device
+            // Selector) are theirs now. They were left as they are; that must not trap the user in
+            // an installation they cannot remove.
+            logger.Write("Settings changed by other programs were left as they are; finishing the uninstall.");
+        }
+
+        // No microphone may keep pointing at the echo canceller once its class is unregistered.
+        registry.RemoveDanglingEchoCancellerReferences(report);
+        if (report.RollbackIncomplete)
+        {
             return report;
         }
 
@@ -129,7 +144,17 @@ public sealed class InstallerEngine
                 logger);
         }
         state.ConfigInstalled = false;
-        stateStore.Save(state);
+        if (state.Endpoints.Count > 0)
+        {
+            // Records for endpoints another program took over: keep them with the backups for
+            // reference, but out of the way so a later installation starts from a clean journal.
+            var archived = stateStore.Archive(ProductConstants.BackupDirectory);
+            logger.Write($"Archived the journal of endpoints other programs changed: {archived}");
+        }
+        else
+        {
+            stateStore.Save(state);
+        }
         FilteringControl.Remove(logger);
 
         try

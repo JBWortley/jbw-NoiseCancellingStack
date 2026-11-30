@@ -53,23 +53,27 @@ public sealed class EndpointRegistry
 
                 if (existingState is not null)
                 {
-                    if (StateStillInstalled(hklm, existingState))
+                    if (existingState.EchoCancellerOnly && !HasEqualizerApo(fxRead))
+                    {
+                        // Equalizer APO was taken off this microphone (for example in its Device
+                        // Selector). Release what we added; the next run attaches it like any other.
+                        ReleaseExternal(hklm, state, existingState, report);
+                        report.Messages.Add($"Equalizer APO was removed from {displayName} by another tool; it will be attached again on the next repair.");
+                    }
+                    else if (StateStillInstalled(hklm, existingState))
                     {
                         report.AlreadyAttached++;
                         report.Messages.Add(existingState.EchoCancellerOnly
-                            ? $"Equalizer APO was already attached: {displayName} (echo cancellation managed)"
+                            ? $"Equalizer APO was attached by its Device Selector: {displayName} (filtering managed)"
                             : $"Already managed: {displayName}");
                         TryAddEchoCanceller(hklm, state, existingState, properties, fxRead, report);
                     }
-                    else if (existingState.EchoCancellerOnly && NoInstalledValueRemains(hklm, existingState))
+                    else if (existingState.EchoCancellerOnly)
                     {
-                        // Another tool (typically the Equalizer APO configurator) rewrote the slot and
-                        // nothing of ours is left to restore. Forget the record; the endpoint is then
-                        // evaluated afresh on the next run like any other microphone.
-                        RestoreProperties(hklm, existingState, report);
-                        state.Endpoints.Remove(existingState);
-                        stateStore.Save(state);
-                        report.Messages.Add($"Echo cancellation was removed from {displayName} by another tool; it is no longer tracked there.");
+                        // Another tool rewrote the mode-effect slot. Restore whatever is still ours and
+                        // forget the record; the next run evaluates the microphone afresh.
+                        ReleaseExternal(hklm, state, existingState, report);
+                        report.Messages.Add($"The echo canceller's slot on {displayName} was changed by another tool; it will be re-evaluated on the next repair.");
                     }
                     else
                     {
@@ -84,7 +88,7 @@ public sealed class EndpointRegistry
                 {
                     report.AlreadyAttached++;
                     report.Messages.Add($"Equalizer APO was already attached: {displayName}");
-                    TryAttachEchoCancellerOnly(hklm, state, endpointId, displayName, sampleRate, properties, fxRead!, report);
+                    AdoptExternalEndpoint(hklm, state, endpointId, displayName, sampleRate, properties, fxRead!, report);
                     continue;
                 }
 
@@ -274,6 +278,7 @@ public sealed class EndpointRegistry
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or InvalidOperationException)
             {
                 report.Skipped++;
+                report.RollbackIncomplete = true;
                 var message = $"Could not restore endpoint {endpoint.DisplayName}: {ex.Message}";
                 report.Messages.Add(message);
                 logger.Write(message);
@@ -417,6 +422,13 @@ public sealed class EndpointRegistry
             }
             return;
         }
+        if (endpoint.EchoCancellerOnly)
+        {
+            // A Device-Selector microphone tracked without the echo canceller (it was not eligible,
+            // or the record predates registration): try again now.
+            AttachExternalEchoCanceller(hklm, state, endpoint, properties, fxRead!, report);
+            return;
+        }
 
         var decision = EvaluateEchoCanceller(endpoint.Mode, fxRead, properties, echoContext.Value);
         if (!decision.ShouldAttach)
@@ -458,15 +470,43 @@ public sealed class EndpointRegistry
         }
     }
 
-    // A microphone whose Equalizer APO attachment predates this product already gets noise
-    // suppression through the shared configuration. Add only the echo canceller, journaled as its
-    // own record that owns nothing but the MFX value and MFX mode list.
-    private void TryAttachEchoCancellerOnly(
+    // A microphone where Equalizer APO was attached by someone else, usually the Device Selector that
+    // Equalizer APO's own installer opens, already gets noise suppression through the shared
+    // configuration. Track it like every other filtered microphone: the record owns the FILTERED
+    // name and the raw-capture value (reconciled after this pass) and, where eligible, the echo
+    // canceller's MFX value and mode list. It never owns any Equalizer APO value.
+    private void AdoptExternalEndpoint(
         RegistryKey hklm,
         InstallState state,
         string endpointId,
         string displayName,
         uint sampleRate,
+        RegistryKey properties,
+        RegistryKey fxRead,
+        OperationReport report)
+    {
+        var endpoint = new EndpointState
+        {
+            EndpointId = endpointId,
+            DisplayName = displayName,
+            SampleRate = sampleRate,
+            Mode = EndpointInstallMode.SfxEfx,
+            Pending = false,
+            EchoCancellerOnly = true,
+            FxKeyExisted = true,
+            ChildKeyExisted = true
+        };
+        state.Endpoints.Add(endpoint);
+        stateStore.Save(state);
+        AttachExternalEchoCanceller(hklm, state, endpoint, properties, fxRead, report);
+    }
+
+    // Adds the echo canceller to a tracked Device-Selector microphone that does not have it yet, as
+    // a write-ahead sub-transaction. On failure the record keeps tracking the microphone without it.
+    private void AttachExternalEchoCanceller(
+        RegistryKey hklm,
+        InstallState state,
+        EndpointState endpoint,
         RegistryKey properties,
         RegistryKey fxRead,
         OperationReport report)
@@ -480,33 +520,17 @@ public sealed class EndpointRegistry
             echoContext.Value);
         if (!decision.ShouldAttach)
         {
-            report.Messages.Add($"Echo cancellation not attached to {displayName}: {decision.Reason}");
+            report.Messages.Add($"Echo cancellation not attached to {endpoint.DisplayName}: {decision.Reason}");
             return;
         }
 
-        var originalFx = new Dictionary<string, RegistryValueSnapshot>(StringComparer.OrdinalIgnoreCase)
-        {
-            [ProductConstants.Mfx] = slots[ProductConstants.Mfx]
-        };
-        var installedFx = CloneValues(originalFx);
-        AddEchoCancellerValues(originalFx, installedFx, fxRead);
-        var endpoint = new EndpointState
-        {
-            EndpointId = endpointId,
-            DisplayName = displayName,
-            SampleRate = sampleRate,
-            Mode = EndpointInstallMode.SfxEfx,
-            Pending = true,
-            EchoCancellerOnly = true,
-            FxKeyExisted = true,
-            ChildKeyExisted = true,
-            OriginalFx = originalFx,
-            InstalledFx = installedFx
-        };
-        state.Endpoints.Add(endpoint);
+        endpoint.OriginalFx[ProductConstants.Mfx] = slots[ProductConstants.Mfx];
+        endpoint.InstalledFx[ProductConstants.Mfx] = slots[ProductConstants.Mfx];
+        AddEchoCancellerValues(endpoint.OriginalFx, endpoint.InstalledFx, fxRead);
+        endpoint.Pending = true;
         stateStore.Save(state); // Write-ahead record before the first registry mutation.
 
-        var fxPath = $@"{ProductConstants.CaptureRoot}\{endpointId}\FxProperties";
+        var fxPath = $@"{ProductConstants.CaptureRoot}\{endpoint.EndpointId}\FxProperties";
         try
         {
             using var fx = hklm.OpenSubKey(
@@ -514,35 +538,117 @@ public sealed class EndpointRegistry
                 RegistryKeyPermissionCheck.ReadWriteSubTree,
                 RegistryRights.QueryValues | RegistryRights.SetValue)
                 ?? throw new IOException("FxProperties disappeared.");
-            installedFx[ProductConstants.MfxModes].Apply(fx, ProductConstants.MfxModes);
-            installedFx[ProductConstants.Mfx].Apply(fx, ProductConstants.Mfx);
+            endpoint.InstalledFx[ProductConstants.MfxModes].Apply(fx, ProductConstants.MfxModes);
+            endpoint.InstalledFx[ProductConstants.Mfx].Apply(fx, ProductConstants.Mfx);
             endpoint.Pending = false;
             stateStore.Save(state);
             report.EchoCancellersAttached++;
-            report.Messages.Add($"Echo cancellation attached: {displayName}");
+            report.Messages.Add($"Echo cancellation attached: {endpoint.DisplayName}");
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or SecurityException)
         {
             report.Skipped++;
-            report.Messages.Add($"Could not attach echo cancellation to {displayName}: {ex.Message}");
+            report.Messages.Add($"Could not attach echo cancellation to {endpoint.DisplayName}: {ex.Message}");
             logger.Write(report.Messages[^1]);
             if (TryRevertEchoCanceller(hklm, fxPath, endpoint))
             {
-                state.Endpoints.Remove(endpoint);
+                endpoint.OriginalFx.Clear();
+                endpoint.InstalledFx.Clear();
+                endpoint.Pending = false;
             }
             // Otherwise the record stays Pending for conflict-aware recovery on the next run.
             stateStore.Save(state);
         }
     }
 
-    private static bool NoInstalledValueRemains(RegistryKey hklm, EndpointState endpoint)
+    // Stops tracking a Device-Selector microphone: restores each value that still holds ours (an
+    // MFX mode list another tool's MFX now relies on is left alone), then its name and raw capture.
+    private void ReleaseExternal(RegistryKey hklm, InstallState state, EndpointState endpoint, OperationReport report)
     {
-        using var fx = hklm.OpenSubKey(
-            $@"{ProductConstants.CaptureRoot}\{endpoint.EndpointId}\FxProperties",
-            writable: false);
-        return fx is null || endpoint.InstalledFx.All(item =>
-            item.Value.EquivalentTo(endpoint.OriginalFx[item.Key])
-            || !RegistryValueSnapshot.Capture(fx, item.Key).EquivalentTo(item.Value));
+        try
+        {
+            using var fx = hklm.OpenSubKey(
+                $@"{ProductConstants.CaptureRoot}\{endpoint.EndpointId}\FxProperties",
+                RegistryKeyPermissionCheck.ReadWriteSubTree,
+                RegistryRights.QueryValues | RegistryRights.SetValue);
+            if (fx is not null && endpoint.InstalledFx.Count > 0)
+            {
+                var mfx = RegistryValueSnapshot.Capture(fx, ProductConstants.Mfx);
+                var foreignMfx = mfx.Exists
+                    && !(mfx.Kind is RegistryValueKind.String or RegistryValueKind.ExpandString && string.IsNullOrEmpty(mfx.StringValue))
+                    && !mfx.EquivalentTo(endpoint.InstalledFx[ProductConstants.Mfx])
+                    && !mfx.EquivalentTo(endpoint.OriginalFx[ProductConstants.Mfx]);
+                foreach (var (name, installed) in endpoint.InstalledFx)
+                {
+                    if (foreignMfx && string.Equals(name, ProductConstants.MfxModes, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (RegistryValueSnapshot.Capture(fx, name).EquivalentTo(installed))
+                    {
+                        endpoint.OriginalFx[name].Apply(fx, name);
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or SecurityException)
+        {
+            report.Messages.Add($"Could not restore the echo canceller's values on {endpoint.DisplayName}: {ex.Message}");
+        }
+        RestoreProperties(hklm, endpoint, report);
+        state.Endpoints.Remove(endpoint);
+        stateStore.Save(state);
+    }
+
+    /// <summary>
+    /// Final uninstall safety net: removes any MFX value that still names the echo canceller (and the
+    /// default-mode list beside it), whatever the journal says, so no microphone is left pointing at
+    /// a class that is about to be unregistered. The CLSID is this product's own, so this never
+    /// touches another vendor's value.
+    /// </summary>
+    public int RemoveDanglingEchoCancellerReferences(OperationReport report)
+    {
+        var removed = 0;
+        using var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, ProductConstants.RegistryView);
+        using var capture = hklm.OpenSubKey(ProductConstants.CaptureRoot, writable: false);
+        if (capture is null)
+        {
+            return 0;
+        }
+        foreach (var endpointId in capture.GetSubKeyNames())
+        {
+            try
+            {
+                using var fx = hklm.OpenSubKey(
+                    $@"{ProductConstants.CaptureRoot}\{endpointId}\FxProperties",
+                    RegistryKeyPermissionCheck.ReadWriteSubTree,
+                    RegistryRights.QueryValues | RegistryRights.SetValue);
+                if (fx is null || !string.Equals(fx.GetValue(ProductConstants.Mfx) as string, ProductConstants.EchoCancellerClsid, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                fx.DeleteValue(ProductConstants.Mfx, throwOnMissingValue: false);
+                if (fx.GetValue(ProductConstants.MfxModes) is string[] modes
+                    && modes.Length == 1
+                    && string.Equals(modes[0], ProductConstants.DefaultProcessingMode, StringComparison.OrdinalIgnoreCase))
+                {
+                    fx.DeleteValue(ProductConstants.MfxModes, throwOnMissingValue: false);
+                }
+                removed++;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or SecurityException)
+            {
+                report.Skipped++;
+                report.RollbackIncomplete = true;
+                report.Messages.Add($"Could not remove the echo canceller from endpoint {endpointId}: {ex.Message}");
+                logger.Write(report.Messages[^1]);
+            }
+        }
+        if (removed > 0)
+        {
+            report.Messages.Add($"Removed {removed} leftover echo-canceller reference(s) that the journal no longer tracked.");
+        }
+        return removed;
     }
 
     // Called only for an endpoint whose live values still equal its journaled installed values.
@@ -562,9 +668,10 @@ public sealed class EndpointRegistry
         }
         if (endpoint.EchoCancellerOnly)
         {
-            // Without the echo canceller the record owns nothing else; drop it with its labels.
-            RestoreProperties(hklm, endpoint, report);
-            state.Endpoints.Remove(endpoint);
+            // The microphone stays tracked for its name and raw capture, without the echo canceller.
+            endpoint.OriginalFx.Clear();
+            endpoint.InstalledFx.Clear();
+            endpoint.Pending = false;
             stateStore.Save(state);
             report.EchoCancellersRemoved++;
             report.Messages.Add($"Echo cancellation removed from {endpoint.DisplayName}: the echo canceller is not registered.");

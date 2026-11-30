@@ -10,6 +10,8 @@ public static class Program
     private const int ExitSuccess = 0;
     private const int ExitFailure = 1;
     private const int ExitWarnings = 2;
+    // Uninstall could not restore one of this product's own values; setup keeps the manager installed.
+    private const int ExitRollbackIncomplete = 3;
 
     public static int Main(string[] args)
     {
@@ -78,7 +80,7 @@ public static class Program
             logger.Write(message);
         }
         logger.Write($"Log: {logger.LogPath}");
-        return report.HasWarnings ? ExitWarnings : ExitSuccess;
+        return report.RollbackIncomplete ? ExitRollbackIncomplete : report.HasWarnings ? ExitWarnings : ExitSuccess;
     }
 
     private static int PrintStatus(IReadOnlyList<EndpointSummary> endpoints, OperationLogger logger)

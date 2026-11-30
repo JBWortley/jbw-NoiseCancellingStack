@@ -1,7 +1,7 @@
 ; SPDX-License-Identifier: MIT
 ; The bootstrapper bundles exact, checksum-pinned upstream payloads prepared by scripts/build.ps1.
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.2.1"
 #endif
 
 #define AppName "Noise Cancelling Stack"
@@ -181,6 +181,18 @@ begin
     silently replacing an existing system-wide audio engine is not a safe compatibility policy. }
   if Version = '' then
   begin
+    { Equalizer APO's own installer always opens its Device Selector, even when run silently. Its
+      choices do not matter here: the manager attaches every microphone itself and never processes
+      speakers, so say so before the window appears. }
+    SuppressibleMsgBox(
+      'Equalizer APO, the audio engine Noise Cancelling Stack uses, is installed next, and it opens ' +
+      'its own "Device Selector" window.' + #13#10#13#10 +
+      'You do not need to select anything there. Noise Cancelling Stack filters every microphone ' +
+      'automatically afterwards. Leave your speakers and headphones unticked, then close the window ' +
+      'with OK and answer its follow-up questions.',
+      mbInformation,
+      MB_OK,
+      IDOK);
     WizardForm.StatusLabel.Caption := 'Installing the pinned Equalizer APO audio engine...';
     ExtractTemporaryFile(ApoInstallerName);
     if not Exec(
@@ -301,16 +313,30 @@ begin
         Abort;
       end;
 
-      { A warning means rollback was intentionally incomplete. Keep the manager installed so the
-        recovery journal and repair command remain usable instead of stranding the endpoint. }
-      if ResultCode = 2 then
+      { 3: one of our own values could not be restored (for example access was denied). Keep the
+        manager installed so the recovery journal and repair command remain usable. }
+      if ResultCode = 3 then
       begin
         MsgBox(
-          'Safe rollback is incomplete because externally changed registry values were preserved. ' +
-          'Uninstall has been cancelled so the manager, recovery state, and backups remain available.',
+          'A microphone setting could not be restored, so uninstall has been cancelled to keep the ' +
+          'recovery tools available. Run "Repair all microphones" from the Start menu, then try again; ' +
+          'details are under "Logs and backups".',
           mbError,
           MB_OK);
         Abort;
+      end;
+
+      { 2: everything of ours was removed, but settings another program changed after installation
+        (typically Equalizer APO's Device Selector) were left as they are. Finish the uninstall. }
+      if ResultCode = 2 then
+      begin
+        SuppressibleMsgBox(
+          'Noise Cancelling Stack is being removed. Some microphone settings that another program ' +
+          'changed after installation (such as Equalizer APO''s Device Selector) were left as they are. ' +
+          'Details are in C:\ProgramData\NoiseCancellingStack\logs.',
+          mbInformation,
+          MB_OK,
+          IDOK);
       end;
     end;
   end;

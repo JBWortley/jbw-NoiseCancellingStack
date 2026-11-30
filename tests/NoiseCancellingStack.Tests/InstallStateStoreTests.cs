@@ -56,7 +56,7 @@ public sealed class InstallStateStoreTests
 
             store.Save(state);
 
-            Assert.Equal("1.2.0", store.Load().ProductVersion);
+            Assert.Equal("1.2.1", store.Load().ProductVersion);
         });
     }
 
@@ -142,6 +142,57 @@ public sealed class InstallStateStoreTests
             Assert.DoesNotContain("EchoCancellerOnly", File.ReadAllText(path));
 
             Assert.False(store.Load().Endpoints.Single().EchoCancellerOnly);
+        });
+    }
+
+    [Fact]
+    public void SaveAndLoad_AcceptsDeviceSelectorMicrophoneTrackedWithoutTheEchoCanceller()
+    {
+        WithStore((store, _) =>
+        {
+            // A microphone ticked in Equalizer APO's Device Selector that is not eligible for echo
+            // cancellation (Windows 10, a headset): tracked only for its name and raw capture.
+            var endpoint = EchoCancellerOnlyEndpoint("{12121212-1212-1212-1212-121212121212}");
+            endpoint.OriginalFx.Clear();
+            endpoint.InstalledFx.Clear();
+            endpoint.OriginalProperties[ProductConstants.ConnectionName] = Text("Microphone");
+            endpoint.InstalledProperties[ProductConstants.ConnectionName] = Text("Microphone FILTERED");
+
+            store.Save(new InstallState { Endpoints = [endpoint] });
+
+            var loaded = store.Load().Endpoints.Single();
+            Assert.True(loaded.EchoCancellerOnly);
+            Assert.Empty(loaded.InstalledFx);
+            Assert.Single(loaded.InstalledProperties);
+        });
+    }
+
+    [Fact]
+    public void Save_RejectsDeviceSelectorRecordWithHalfAnEchoCancellerPair()
+    {
+        WithStore((store, _) =>
+        {
+            var endpoint = EchoCancellerOnlyEndpoint("{13131313-1313-1313-1313-131313131313}");
+            endpoint.OriginalFx.Remove(ProductConstants.MfxModes);
+            endpoint.InstalledFx.Remove(ProductConstants.MfxModes);
+            Assert.Throws<InvalidDataException>(() => store.Save(new InstallState { Endpoints = [endpoint] }));
+        });
+    }
+
+    [Fact]
+    public void Archive_MovesTheJournalOutOfTheWaySoReinstallStartsClean()
+    {
+        WithStore((store, path) =>
+        {
+            store.Save(new InstallState { Endpoints = [ValidEndpoint("{14141414-1414-1414-1414-141414141414}")] });
+            var backups = Path.Combine(Path.GetDirectoryName(path)!, "backups");
+
+            var archived = store.Archive(backups);
+
+            Assert.False(File.Exists(path));
+            Assert.True(File.Exists(archived));
+            Assert.StartsWith(backups, archived, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(store.Load().Endpoints);   // a later install sees no journal
         });
     }
 

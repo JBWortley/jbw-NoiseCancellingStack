@@ -54,6 +54,18 @@ public sealed class InstallStateStore
         }
     }
 
+    /// <summary>Moves the journal into the backup directory and returns its new path.</summary>
+    public string Archive(string backupDirectory)
+    {
+        Directory.CreateDirectory(backupDirectory);
+        var destination = Path.Combine(backupDirectory, $"state-uninstalled-{DateTime.Now:yyyyMMdd-HHmmss-fff}.json");
+        if (File.Exists(path))
+        {
+            File.Move(path, destination);
+        }
+        return destination;
+    }
+
     private static void Validate(InstallState state)
     {
         if (state.Endpoints is null)
@@ -92,8 +104,10 @@ public sealed class InstallStateStore
             {
                 // Owns exactly the MFX value and MFX mode list of a key that already existed, and no
                 // Equalizer APO child record, so restoration can never touch Equalizer APO's values.
-                RequireKeys(endpoint.OriginalFx, ProductConstants.EchoCancellerOnlyFxNames, [], "OriginalFx");
-                RequireKeys(endpoint.InstalledFx, ProductConstants.EchoCancellerOnlyFxNames, [], "InstalledFx");
+                // Either tracked without the echo canceller (no FX values at all) or with exactly its pair.
+                var owned = endpoint.OriginalFx is { Count: 0 } ? Array.Empty<string>() : ProductConstants.EchoCancellerOnlyFxNames;
+                RequireKeys(endpoint.OriginalFx, owned, [], "OriginalFx");
+                RequireKeys(endpoint.InstalledFx, owned, [], "InstalledFx");
                 RequireKeys(endpoint.OriginalChild, [], [], "OriginalChild");
                 RequireKeys(endpoint.InstalledChild, [], [], "InstalledChild");
                 if (!endpoint.FxKeyExisted || endpoint.Mode != EndpointInstallMode.SfxEfx)

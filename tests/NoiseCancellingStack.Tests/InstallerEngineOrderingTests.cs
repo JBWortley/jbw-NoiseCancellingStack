@@ -100,6 +100,24 @@ public sealed class InstallerEngineOrderingTests
         }
     }
 
+    [Fact]
+    public void Uninstall_StopsOnlyForOurOwnUnrestorableValuesAndClearsEchoCancellerReferencesFirst()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "NoiseCancellingStack.Manager", "InstallerEngine.cs"));
+        var method = source[source.IndexOf("public OperationReport Uninstall", StringComparison.Ordinal)..];
+        method = method[..method.IndexOf("public IReadOnlyList<EndpointSummary> Status", StringComparison.Ordinal)];
+
+        // Conflicts (settings another program changed) must not keep the user from uninstalling.
+        Assert.Contains("if (report.RollbackIncomplete)", method, StringComparison.Ordinal);
+        Assert.DoesNotContain("if (report.HasWarnings)", method, StringComparison.Ordinal);
+
+        var sweep = method.IndexOf("RemoveDanglingEchoCancellerReferences", StringComparison.Ordinal);
+        Assert.True(sweep > method.IndexOf("DetachOwned", StringComparison.Ordinal));
+        Assert.True(sweep < method.IndexOf("ConfigManager.Uninstall", StringComparison.Ordinal));
+        Assert.True(sweep < method.IndexOf("MaintenanceTask.Delete", StringComparison.Ordinal));
+        Assert.Contains("stateStore.Archive(ProductConstants.BackupDirectory)", method, StringComparison.Ordinal);
+    }
+
     private static string FindRepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

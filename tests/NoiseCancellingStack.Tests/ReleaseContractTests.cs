@@ -9,23 +9,23 @@ public sealed class ReleaseContractTests
     private static readonly string Root = FindRepositoryRoot();
 
     [Fact]
-    public void Version120_IsConsistentAcrossReleaseInputs()
+    public void Version121_IsConsistentAcrossReleaseInputs()
     {
-        Assert.Equal("1.2.0", ProductConstants.ProductVersion);
+        Assert.Equal("1.2.1", ProductConstants.ProductVersion);
 
         var project = XDocument.Load(Path("src", "NoiseCancellingStack.Manager", "NoiseCancellingStack.Manager.csproj"));
-        Assert.Equal("1.2.0", project.Descendants("Version").Single().Value);
-        Assert.Equal("1.2.0.0", project.Descendants("AssemblyVersion").Single().Value);
-        Assert.Equal("1.2.0.0", project.Descendants("FileVersion").Single().Value);
+        Assert.Equal("1.2.1", project.Descendants("Version").Single().Value);
+        Assert.Equal("1.2.1.0", project.Descendants("AssemblyVersion").Single().Value);
+        Assert.Equal("1.2.1.0", project.Descendants("FileVersion").Single().Value);
 
         var manifest = XDocument.Load(Path("src", "NoiseCancellingStack.Manager", "app.manifest"));
         XNamespace assemblyNamespace = "urn:schemas-microsoft-com:asm.v1";
         Assert.Equal(
-            "1.2.0.0",
+            "1.2.1.0",
             manifest.Descendants(assemblyNamespace + "assemblyIdentity").Single().Attribute("version")?.Value);
 
-        Assert.Contains("#define AppVersion \"1.2.0\"", Read("installer", "NoiseCancellingStack.iss"), StringComparison.Ordinal);
-        Assert.Contains("$appVersion = '1.2.0'", Read("scripts", "build.ps1"), StringComparison.Ordinal);
+        Assert.Contains("#define AppVersion \"1.2.1\"", Read("installer", "NoiseCancellingStack.iss"), StringComparison.Ordinal);
+        Assert.Contains("$appVersion = '1.2.1'", Read("scripts", "build.ps1"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -82,6 +82,39 @@ public sealed class ReleaseContractTests
         Assert.Contains("procedure DeinitializeSetup", installer, StringComparison.Ordinal);
         Assert.Contains(@"Type: files; Name: ""{app}\apo\*.replaced-*""", installer, StringComparison.Ordinal);
         Assert.Contains(@"Type: files; Name: ""{app}\plugins\*.replaced-*""", installer, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Uninstall_FinishesWhenOnlyOtherProgramsChangedSettings()
+    {
+        var installer = Read("installer", "NoiseCancellingStack.iss");
+        var step = installer[installer.IndexOf("procedure CurUninstallStepChanged", StringComparison.Ordinal)..];
+        static string Block(string text, string condition)
+        {
+            var start = text.IndexOf(condition, StringComparison.Ordinal);
+            Assert.True(start >= 0, $"Missing: {condition}");
+            var end = text.IndexOf("\n      end;", start, StringComparison.Ordinal);
+            return text[start..end];
+        }
+        // Hard failure (1) and our own value left unrestored (3) keep the manager for recovery...
+        Assert.Contains("Abort;", Block(step, "if ResultCode = 1 then"), StringComparison.Ordinal);
+        Assert.Contains("Abort;", Block(step, "if ResultCode = 3 then"), StringComparison.Ordinal);
+        // ...but settings another program changed (2) must never trap the user in the installation.
+        Assert.DoesNotContain("Abort", Block(step, "if ResultCode = 2 then"), StringComparison.Ordinal);
+
+        var program = string.Concat(Read("src", "NoiseCancellingStack.Manager", "Program.cs").Where(c => !char.IsWhiteSpace(c)));
+        Assert.Contains("report.RollbackIncomplete?ExitRollbackIncomplete:report.HasWarnings?ExitWarnings:ExitSuccess", program, StringComparison.Ordinal);
+        Assert.Contains("ExitRollbackIncomplete=3", program, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Installer_ExplainsEqualizerApoDeviceSelectorBeforeItOpens()
+    {
+        var installer = Read("installer", "NoiseCancellingStack.iss");
+        var note = installer.IndexOf("its own \"Device Selector\" window", StringComparison.Ordinal);
+        var launch = installer.IndexOf("ExtractTemporaryFile(ApoInstallerName)", StringComparison.Ordinal);
+        Assert.True(note >= 0 && note < launch, "The Device Selector note must come before Equalizer APO's installer runs.");
+        Assert.Contains("Leave your speakers and headphones unticked", installer, StringComparison.Ordinal);
     }
 
     [Fact]

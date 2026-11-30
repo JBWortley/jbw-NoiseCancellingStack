@@ -25,7 +25,9 @@
 - Never uninstall Equalizer APO automatically.
 - Never download code on a coworker's machine; the release installer is offline.
 - Never trust a nonempty pre-existing state journal unless the protected Equalizer APO configuration proves it belongs to an earlier installation.
-- Never remove the manager during an incomplete or conflicted rollback.
+- Never remove the manager while one of this product's own values could not be restored (exit code 3). A value another program changed after installation is preserved and reported, and does not block uninstall. Before the echo canceller is unregistered, remove any MFX value that still names its CLSID. Archive the journal of preserved endpoints with the backups so a later installation starts clean.
+- Never let Equalizer APO's shipped demo configuration (−6 dB preamp, bass-boost include) stay active beside the managed block: replace it when it is byte-for-byte untouched, after backing it up, and keep any configuration the user edited.
+- Treat microphones attached by Equalizer APO's Device Selector like every other filtered microphone (FILTERED name, raw capture off, echo canceller where eligible), through records that never own an Equalizer APO value. Release such a record when Equalizer APO is taken off the microphone.
 
 Known boundary: an endpoint that denies the documented registry write is skipped and reported. The manager does not seize ownership or broaden its ACL. This is safer than forcing installation at the cost of not supporting every vendor driver.
 

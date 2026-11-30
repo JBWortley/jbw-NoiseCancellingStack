@@ -133,6 +133,16 @@ Turn off application-level noise suppression when evaluating the stack. Running 
 
 The WebRTC adapter adds a fixed 10 ms delay at 16 kHz. It suppresses stationary background noise but cannot restore bandwidth lost by a hands-free codec or repair clipping, microphone distance, reverberation, or a poor radio link. Noise suppression is not voice restoration.
 
+## Running alongside NVIDIA Broadcast
+
+NVIDIA Broadcast adds its own virtual devices, `Microphone (NVIDIA Broadcast)` and `Speakers (NVIDIA Broadcast)`, and applications get its noise and room echo removal only when they select them. Running it at the same time as this stack is not recommended:
+
+- **Double processing:** Broadcast's virtual microphone is fed by your physical microphone, which this stack has normally already filtered. The virtual microphone is also a Windows capture endpoint, so the stack can filter it again (it then appears as `Microphone FILTERED (NVIDIA Broadcast)`). Stacked noise suppressors can make speech sound metallic or underwater, pump, or lose quiet syllables.
+- **Echo cancellation:** the echo canceller's reference is Windows' copy of the audio sent to the default output. If `Speakers (NVIDIA Broadcast)` is the default output, which NVIDIA also advises against, that copy may differ from what the real speakers play, and less echo may be removed. Broadcast's own room echo removal may also interact with it.
+- **Latency:** each processing stage adds its own delay.
+
+Use one or the other. If you keep both installed, either turn off **Filter microphones** in the [tray icon](#tray-icon) while you use NVIDIA Broadcast, or select `Microphone (NVIDIA Broadcast)` in your applications and accept the double processing. Setup shows a warning when it finds NVIDIA Broadcast. The same applies to other noise-removal tools with a virtual microphone, such as Krisp.
+
 ## Install
 
 1. Download the complete v1.2.0 release set from [GitHub Releases](https://github.com/JBWortley/jbw-NoiseCancellingStack/releases), keeping the installer and checksum manifest together.

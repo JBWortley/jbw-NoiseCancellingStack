@@ -341,3 +341,141 @@ begin
     end;
   end;
 end;
+
+{ ===== BEGIN NVIDIA Broadcast coexistence warning =====
+  NVIDIA Broadcast adds its own virtual microphone and speakers and runs its own noise and echo
+  removal on them. The manager filters every capture endpoint, Broadcast's virtual microphone
+  included, so running both can process speech more than once. This block only reads the
+  registry and the file system: it warns before installation when setup is interactive, only
+  logs when setup is silent, and changes nothing either way. }
+const
+  NvidiaBroadcastName = 'NVIDIA Broadcast';
+  UninstallKeysRoot = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall';
+  { Must match ProductConstants.CaptureRoot and ProductConstants.DeviceName in the manager. The
+    device name is the part in parentheses of an endpoint name such as Microphone (NVIDIA Broadcast). }
+  CaptureEndpointsRoot = 'SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture';
+  EndpointDeviceNameProperty = '{b3f8fa53-0004-438e-9003-51a46e139bfc},6';
+
+function NamesNvidiaBroadcast(const Text: String): Boolean;
+begin
+  Result := Pos(Lowercase(NvidiaBroadcastName), Lowercase(Text)) > 0;
+end;
+
+procedure AddNvidiaBroadcastEvidence(var Evidence: String; const Item: String);
+begin
+  if Evidence <> '' then
+    Evidence := Evidence + '; ';
+  Evidence := Evidence + Item;
+end;
+
+{ Uninstall entries in one registry view whose display name names NVIDIA Broadcast. NVIDIA's
+  installer registers it as a subkey ending in _NVIDIABroadcast, so the key name is not relied on. }
+procedure FindNvidiaBroadcastUninstallEntries(const RootKey: Integer; const View: String; var Evidence: String);
+var
+  Names: TArrayOfString;
+  Index: Integer;
+  DisplayName: String;
+begin
+  if not RegGetSubkeyNames(RootKey, UninstallKeysRoot, Names) then
+    exit;
+  for Index := 0 to GetArrayLength(Names) - 1 do
+  begin
+    if RegQueryStringValue(RootKey, UninstallKeysRoot + '\' + Names[Index], 'DisplayName', DisplayName) and
+      NamesNvidiaBroadcast(DisplayName) then
+      AddNvidiaBroadcastEvidence(Evidence, 'uninstall entry ' + Names[Index] + ' (' + DisplayName + ', ' + View + ')');
+  end;
+end;
+
+{ The program in its default folder. Version 2 runs NVIDIA Broadcast.exe and version 1 ran
+  NVIDIA Broadcast UI.exe. A folder left behind by an uninstall does not count on its own. }
+procedure FindNvidiaBroadcastProgram(var Evidence: String);
+var
+  Directory: String;
+begin
+  Directory := ExpandConstant('{commonpf64}\NVIDIA Corporation\NVIDIA Broadcast');
+  if FileExists(Directory + '\NVIDIA Broadcast.exe') or FileExists(Directory + '\NVIDIA Broadcast UI.exe') then
+    AddNvidiaBroadcastEvidence(Evidence, 'program in ' + Directory);
+end;
+
+{ Broadcast's virtual microphone. Windows keeps entries for removed devices, so only an active
+  or disabled endpoint (DeviceState 1 or 2) counts. }
+procedure FindNvidiaBroadcastMicrophone(var Evidence: String);
+var
+  Endpoints: TArrayOfString;
+  Index: Integer;
+  State: Cardinal;
+  DeviceName: String;
+begin
+  if not RegGetSubkeyNames(HKLM64, CaptureEndpointsRoot, Endpoints) then
+    exit;
+  for Index := 0 to GetArrayLength(Endpoints) - 1 do
+  begin
+    if RegQueryDWordValue(HKLM64, CaptureEndpointsRoot + '\' + Endpoints[Index], 'DeviceState', State) and
+      ((State and 3) <> 0) and
+      RegQueryStringValue(HKLM64, CaptureEndpointsRoot + '\' + Endpoints[Index] + '\Properties',
+        EndpointDeviceNameProperty, DeviceName) and
+      NamesNvidiaBroadcast(DeviceName) then
+      AddNvidiaBroadcastEvidence(Evidence, 'virtual microphone ' + Endpoints[Index]);
+  end;
+end;
+
+{ Empty when NVIDIA Broadcast is not found; otherwise what was found, for the setup log. }
+function NvidiaBroadcastEvidence(): String;
+var
+  Evidence: String;
+begin
+  Evidence := '';
+  FindNvidiaBroadcastUninstallEntries(HKLM64, '64-bit view', Evidence);
+  FindNvidiaBroadcastUninstallEntries(HKLM32, '32-bit view', Evidence);
+  FindNvidiaBroadcastProgram(Evidence);
+  FindNvidiaBroadcastMicrophone(Evidence);
+  Result := Evidence;
+end;
+
+function NvidiaBroadcastWarningText(): String;
+begin
+  Result :=
+    'NVIDIA Broadcast is installed on this PC.' + #13#10#13#10 +
+    'Noise Cancelling Stack filters every microphone, including the NVIDIA Broadcast virtual ' +
+    'microphone. Running both can process your voice more than once, which can make speech ' +
+    'sound metallic or underwater, cut off quiet syllables, and add delay.' + #13#10#13#10 +
+    'Use one or the other. To keep both, turn off "Filter microphones" in the Noise Cancelling ' +
+    'Stack tray icon while you use NVIDIA Broadcast.' + #13#10#13#10 +
+    'Continue with setup?';
+end;
+
+{ Returns False only when the user chooses not to continue. A silent setup is never blocked. }
+function ConfirmNvidiaBroadcastCoexistence(): Boolean;
+var
+  Evidence: String;
+begin
+  Result := True;
+  Evidence := NvidiaBroadcastEvidence();
+  if Evidence = '' then
+  begin
+    Log('NVIDIA Broadcast not detected.');
+    exit;
+  end;
+
+  Log('NVIDIA Broadcast detected (' + Evidence + '). Running both can process speech more than once.');
+  if WizardSilent() then
+  begin
+    Log('Silent setup: continuing without showing the NVIDIA Broadcast warning.');
+    exit;
+  end;
+
+  { mbError shows the warning icon; mbCriticalError would show the error icon. }
+  if MsgBox(NvidiaBroadcastWarningText(), mbError, MB_YESNO) = IDNO then
+  begin
+    Log('Setup cancelled by the user at the NVIDIA Broadcast warning.');
+    Result := False;
+  end
+  else
+    Log('User chose to continue setup after the NVIDIA Broadcast warning.');
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := ConfirmNvidiaBroadcastCoexistence();
+end;
+{ ===== END NVIDIA Broadcast coexistence warning ===== }

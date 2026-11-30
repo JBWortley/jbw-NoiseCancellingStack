@@ -25,6 +25,12 @@ Equalizer APO's own installer always runs `DeviceSelector.exe /i`, which shows a
 - **Ticked microphones** have Equalizer APO attached by the Device Selector. The manager then sees them as externally attached and tracks them with `EchoCancellerOnly` records: the FILTERED name and raw capture, plus the echo canceller where eligible. A record releases what it owns when Equalizer APO is later taken off that microphone.
 - **Ticked speakers** have Equalizer APO attached too. The managed include only acts on `stage == "capture"`, and setup replaces Equalizer APO's untouched demo `config.txt` (−6 dB preamp, bass-boost include) with the managed block alone, so playback passes through unchanged.
 
+**After installation, repair follows the Device Selector instead of reporting conflicts:**
+- **A full record whose Equalizer APO attachment was reinstalled** (Equalizer APO present, values changed) is converted to an external record. It keeps the FILTERED name, raw capture and the echo canceller's pair when still ours.
+- **A record whose microphone lost Equalizer APO** is released (ours restored conflict-aware, conflicts only logged), and its endpoint ID is added to `InstallState.ReleasedEndpoints`. Repair skips released microphones. An explicit install (`AttachAll(reattachReleased: true)`), or Equalizer APO reappearing on the microphone, clears the entry.
+
+Endpoints whose device name or display name contains "NVIDIA Broadcast", "RTX Voice" or "Krisp" are skipped. `EndpointRegistry` takes an injectable registry root, so `EndpointScenarioTests` run these flows against a scratch HKCU tree laid out like HKLM.
+
 **Uninstall** restores what still holds the journaled values and preserves anything another program changed. It then removes any MFX value naming the echo canceller's CLSID, archives the journal of preserved endpoints to the backup directory, and completes with exit code 2. Only an unrestorable value of our own (exit code 3) keeps the manager installed.
 
 The tray icon (`NoiseCancellingStack.Tray.exe`, Win32, MIT) runs unelevated per user. It writes `UserControl\FilteringEnabled` and shows `AppliedFilteringEnabled`, both under `HKLM\SOFTWARE\NoiseCancellingStack`, and keeps its sign-in entry under the user's `Run` key. The watcher also waits on the `UserControl` key. When the user's choice differs from the applied state, it does four things:

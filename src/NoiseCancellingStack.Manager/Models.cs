@@ -20,6 +20,12 @@ public sealed class InstallState
     public bool ConfigInstalled { get; set; }
     public string? EqualizerApoConfigPath { get; set; }
     public List<EndpointState> Endpoints { get; set; } = [];
+    /// <summary>
+    /// Microphones another tool (normally Equalizer APO's Device Selector) took Equalizer APO off
+    /// after we attached them. Repair leaves them unfiltered; an explicit install, or ticking them in
+    /// the Device Selector again, clears the entry. Absent in journals before 1.2.1.
+    /// </summary>
+    public List<string> ReleasedEndpoints { get; set; } = [];
 }
 
 public sealed class EndpointState

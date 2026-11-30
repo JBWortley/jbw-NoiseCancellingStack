@@ -108,6 +108,44 @@ public sealed class ReleaseContractTests
     }
 
     [Fact]
+    public void Installer_IsHardenedAgainstStaffMachineEdgeCases()
+    {
+        var installer = Read("installer", "NoiseCancellingStack.iss");
+
+        // Windows on Arm: refuse up front instead of installing x64 effects its audio engine cannot load.
+        Assert.Contains("ArchitecturesAllowed=x64os", installer, StringComparison.Ordinal);
+        Assert.Contains("ArchitecturesInstallIn64BitMode=x64os", installer, StringComparison.Ordinal);
+        Assert.DoesNotContain("x64compatible", installer, StringComparison.Ordinal);
+
+        // No two setups or uninstalls at once.
+        Assert.Contains(@"SetupMutex=NoiseCancellingStackSetup,Global\NoiseCancellingStackSetup", installer, StringComparison.Ordinal);
+
+        // Every executable and DLL still loaded at uninstall is removed at the next restart.
+        foreach (var line in installer.Split('\n').Where(item => item.StartsWith("Source:", StringComparison.Ordinal)
+            && (item.Contains(".dll\"", StringComparison.Ordinal) || item.Contains("Exe}\"", StringComparison.Ordinal))))
+        {
+            Assert.Contains("uninsrestartdelete", line, StringComparison.Ordinal);
+        }
+
+        // Equalizer APO's update prompts are turned off for an Equalizer APO this setup installed, and
+        // a later 1.4 release the user accepted is still accepted (same rule as the manager).
+        var prepare = installer[installer.IndexOf("function PrepareToInstall", StringComparison.Ordinal)..];
+        Assert.True(prepare.IndexOf("DisableEqualizerApoUpdateCheck();", StringComparison.Ordinal)
+            > prepare.IndexOf("Exec(", StringComparison.Ordinal));
+        Assert.Contains("'-u'", installer, StringComparison.Ordinal);
+        Assert.Contains("if not IsCompatibleApoVersion(Version) then", installer, StringComparison.Ordinal);
+        Assert.DoesNotContain("if Version <> RequiredApoVersion", installer, StringComparison.Ordinal);
+
+        // The uninstaller removes leftover echo canceller references itself, including when the
+        // manager is missing, and only ever for the product's own CLSID.
+        var uninstall = installer[installer.IndexOf("procedure CurUninstallStepChanged", StringComparison.Ordinal)..];
+        Assert.Contains("if not FileExists(ExpandConstant('{app}\\{#ManagerExe}')) then\n      RemoveEchoCancellerReferences()", uninstall, StringComparison.Ordinal);
+        Assert.True(installer.Split("RemoveEchoCancellerReferences();").Length - 1 >= 1);
+        Assert.Contains($"'{ProductConstants.EchoCancellerClsid}'", installer, StringComparison.Ordinal);
+        Assert.Contains($"'{ProductConstants.Mfx}'", installer, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Installer_ExplainsEqualizerApoDeviceSelectorBeforeItOpens()
     {
         var installer = Read("installer", "NoiseCancellingStack.iss");
@@ -231,7 +269,7 @@ public sealed class ReleaseContractTests
         var section = next < 0 ? readme[start..] : readme[start..next];
         foreach (var expected in new[]
         {
-            "Microphone (NVIDIA Broadcast)", "Speakers (NVIDIA Broadcast)", "Microphone FILTERED (NVIDIA Broadcast)",
+            "Microphone (NVIDIA Broadcast)", "Speakers (NVIDIA Broadcast)", "leaves the virtual microphones",
             "Double processing", "Echo cancellation", "Latency", "one or the other", "**Filter microphones**", "Setup shows a warning",
         })
         {

@@ -25,8 +25,10 @@ UsePreviousAppDir=no
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+; x64 Windows only. Windows on Arm can run x64 setup under emulation, but its Arm64 audio engine can
+; never load the x64 Equalizer APO, plug-ins, or echo canceller.
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0.10240
 WizardStyle=modern
 Compression=lzma2/ultra64
@@ -38,18 +40,22 @@ UninstallDisplayIcon={app}\{#ManagerExe}
 CloseApplications=yes
 RestartApplications=no
 SetupLogging=yes
+; Two setups (or setup and uninstall) running at once would race on the same endpoints and files.
+SetupMutex=NoiseCancellingStackSetup,Global\NoiseCancellingStackSetup
 ChangesEnvironment=no
 ChangesAssociations=no
 
 [Files]
-Source: "..\artifacts\publish\{#ManagerExe}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\artifacts\payload\rnnoise_mono.dll"; DestDir: "{app}\plugins"; Flags: ignoreversion
-Source: "..\artifacts\payload\webrtc_apm_16k.dll"; DestDir: "{app}\plugins"; Flags: ignoreversion
+; uninsrestartdelete: a file still loaded at uninstall (by Windows Audio or a session) is removed at
+; the next restart instead of being left behind.
+Source: "..\artifacts\publish\{#ManagerExe}"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
+Source: "..\artifacts\payload\rnnoise_mono.dll"; DestDir: "{app}\plugins"; Flags: ignoreversion uninsrestartdelete
+Source: "..\artifacts\payload\webrtc_apm_16k.dll"; DestDir: "{app}\plugins"; Flags: ignoreversion uninsrestartdelete
 ; The echo canceller is a COM APO: setup registers it (DllRegisterServer) and uninstall unregisters it
 ; after the manager has restored every endpoint. The manager attaches it only on Windows 11.
-Source: "..\artifacts\payload\ncs_aec_apo.dll"; DestDir: "{app}\apo"; Flags: ignoreversion regserver
+Source: "..\artifacts\payload\ncs_aec_apo.dll"; DestDir: "{app}\apo"; Flags: ignoreversion regserver uninsrestartdelete
 ; Tray icon: runs unelevated per user; it only writes the filtering switch the SYSTEM watcher applies.
-Source: "..\artifacts\payload\{#TrayExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\artifacts\payload\{#TrayExe}"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSING.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -169,6 +175,41 @@ begin
   end;
 end;
 
+{ The bundled 1.4.2 or a later 1.4 release (an update the user accepted). Must match
+  EndpointPlanner.IsCompatibleEqualizerApoVersion in the manager. }
+function IsCompatibleApoVersion(const Version: String): Boolean;
+var
+  Rest: String;
+begin
+  Result := False;
+  if Copy(Version, 1, 4) <> '1.4.' then
+    exit;
+  Rest := Copy(Version, 5, Length(Version));
+  if Pos('.', Rest) > 0 then
+    Rest := Copy(Rest, 1, Pos('.', Rest) - 1);
+  Result := StrToIntDef(Rest, -1) >= 2;
+end;
+
+{ Equalizer APO's installer turns on its automatic update check by default. An update the user
+  accepts later is handled (1.4.x), but staff should not be prompted to change the audio engine
+  under the stack, so the check is turned off for an Equalizer APO that this setup installed.
+  This is the same command Equalizer APO's installer runs when its update option is unticked. }
+procedure DisableEqualizerApoUpdateCheck();
+var
+  InstallPath: String;
+  ResultCode: Integer;
+begin
+  if not RegQueryStringValue(HKLM64, 'SOFTWARE\EqualizerAPO', 'InstallPath', InstallPath) then
+    InstallPath := ExpandConstant('{commonpf64}\EqualizerAPO');
+  if FileExists(InstallPath + '\UpdateChecker.exe') then
+  begin
+    if Exec(InstallPath + '\UpdateChecker.exe', '-u', InstallPath, SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Log(Format('Turned off Equalizer APO''s update check (exit code %d).', [ResultCode]))
+    else
+      Log('Could not run Equalizer APO''s UpdateChecker to turn off its update check.');
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Version: String;
@@ -213,12 +254,13 @@ begin
       exit;
     end;
     Version := InstalledApoVersion();
+    DisableEqualizerApoUpdateCheck();
   end;
 
-  if Version <> RequiredApoVersion then
+  if not IsCompatibleApoVersion(Version) then
   begin
     Result := Format(
-      'This installer requires Equalizer APO %s, but version %s is installed. ' +
+      'This installer requires Equalizer APO %s or a later 1.4 release, but version %s is installed. ' +
       'It will not downgrade or overwrite a different audio-engine version.', [RequiredApoVersion, Version]);
   end;
 end;
@@ -287,13 +329,42 @@ begin
   end;
 end;
 
+{ Last line of defence before the echo canceller is unregistered and deleted: no microphone may
+  keep naming its class (CLSID below, ProductConstants.EchoCancellerClsid in the manager). The
+  manager does this too; this also covers a missing or failed manager. Only our own CLSID, and the
+  default-mode list beside it, are removed. }
+procedure RemoveEchoCancellerReferences();
+var
+  Endpoints: TArrayOfString;
+  Index: Integer;
+  FxPath, Mfx, Modes: String;
+begin
+  if not RegGetSubkeyNames(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture', Endpoints) then
+    exit;
+  for Index := 0 to GetArrayLength(Endpoints) - 1 do
+  begin
+    FxPath := 'SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\' + Endpoints[Index] + '\FxProperties';
+    if RegQueryStringValue(HKLM64, FxPath, '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6', Mfx) and
+      (CompareText(Mfx, '{6F0DE50F-5FE3-47EA-BA01-D9AAB0788EF7}') = 0) then
+    begin
+      RegDeleteValue(HKLM64, FxPath, '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6');
+      if RegQueryMultiStringValue(HKLM64, FxPath, '{d3993a3f-99c2-4402-b5ec-a92a0367664b},6', Modes) and
+        (CompareText(Trim(Modes), '{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}') = 0) then
+        RegDeleteValue(HKLM64, FxPath, '{d3993a3f-99c2-4402-b5ec-a92a0367664b},6');
+      Log('Removed a leftover echo canceller reference from capture endpoint ' + Endpoints[Index]);
+    end;
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
-    if FileExists(ExpandConstant('{app}\{#ManagerExe}')) then
+    if not FileExists(ExpandConstant('{app}\{#ManagerExe}')) then
+      RemoveEchoCancellerReferences()
+    else
     begin
       if not Exec(
         ExpandConstant('{app}\{#ManagerExe}'),
@@ -338,14 +409,17 @@ begin
           MB_OK,
           IDOK);
       end;
+
+      { The manager already did this; repeat it in case its sweep could not run. }
+      RemoveEchoCancellerReferences();
     end;
   end;
 end;
 
 { ===== BEGIN NVIDIA Broadcast coexistence warning =====
   NVIDIA Broadcast adds its own virtual microphone and speakers and runs its own noise and echo
-  removal on them. The manager filters every capture endpoint, Broadcast's virtual microphone
-  included, so running both can process speech more than once. This block only reads the
+  removal on them. The manager leaves that virtual microphone alone but filters the physical
+  microphone feeding it, so running both can process speech more than once. This block only reads the
   registry and the file system: it warns before installation when setup is interactive, only
   logs when setup is silent, and changes nothing either way. }
 const
@@ -436,8 +510,8 @@ function NvidiaBroadcastWarningText(): String;
 begin
   Result :=
     'NVIDIA Broadcast is installed on this PC.' + #13#10#13#10 +
-    'Noise Cancelling Stack filters every microphone, including the NVIDIA Broadcast virtual ' +
-    'microphone. Running both can process your voice more than once, which can make speech ' +
+    'Noise Cancelling Stack filters your physical microphones, including the one NVIDIA Broadcast ' +
+    'listens to. Running both can process your voice more than once, which can make speech ' +
     'sound metallic or underwater, cut off quiet syllables, and add delay.' + #13#10#13#10 +
     'Use one or the other. To keep both, turn off "Filter microphones" in the Noise Cancelling ' +
     'Stack tray icon while you use NVIDIA Broadcast.' + #13#10#13#10 +

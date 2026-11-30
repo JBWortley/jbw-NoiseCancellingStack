@@ -55,10 +55,10 @@ public sealed class InstallStateStore
     }
 
     /// <summary>Moves the journal into the backup directory and returns its new path.</summary>
-    public string Archive(string backupDirectory)
+    public string Archive(string backupDirectory, string reason = "uninstalled")
     {
         Directory.CreateDirectory(backupDirectory);
-        var destination = Path.Combine(backupDirectory, $"state-uninstalled-{DateTime.Now:yyyyMMdd-HHmmss-fff}.json");
+        var destination = Path.Combine(backupDirectory, $"state-{reason}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.json");
         if (File.Exists(path))
         {
             File.Move(path, destination);
@@ -75,6 +75,13 @@ public sealed class InstallStateStore
         if (state.Endpoints.Count > 4096)
         {
             throw new InvalidDataException("The state contains an unreasonable number of endpoints.");
+        }
+        if (state.ReleasedEndpoints is null
+            || state.ReleasedEndpoints.Count > 4096
+            || state.ReleasedEndpoints.Any(id => !Guid.TryParseExact(id, "B", out _))
+            || state.ReleasedEndpoints.Distinct(StringComparer.OrdinalIgnoreCase).Count() != state.ReleasedEndpoints.Count)
+        {
+            throw new InvalidDataException("The state's released-endpoint list is invalid.");
         }
 
         // Braced GUIDs are the only valid child names below the fixed capture registry roots. This

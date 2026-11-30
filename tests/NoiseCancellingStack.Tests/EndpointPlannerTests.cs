@@ -186,6 +186,34 @@ public sealed class EndpointPlannerTests
         Assert.Contains("legacy", EvaluateBesideExisting(legacy).Reason);
     }
 
+    [Theory]
+    [InlineData("1.4.2", true)]
+    [InlineData("1.4.3", true)]      // an update the user accepted must not lock them out
+    [InlineData("1.4.10", true)]
+    [InlineData("1.4.2.1", true)]
+    [InlineData("1.4.1", false)]
+    [InlineData("1.4", false)]
+    [InlineData("1.5.0", false)]     // a new minor version may change the registry layout
+    [InlineData("2.0", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    [InlineData("garbage", false)]
+    public void IsCompatibleEqualizerApoVersion_AcceptsTheBundledAndLater14Releases(string? version, bool expected)
+    {
+        Assert.Equal(expected, EndpointPlanner.IsCompatibleEqualizerApoVersion(version));
+    }
+
+    [Theory]
+    [InlineData("NVIDIA Broadcast", "Microphone — NVIDIA Broadcast", true)]
+    [InlineData(null, "Microphone (NVIDIA RTX Voice)", true)]
+    [InlineData("Krisp Microphone", null, true)]
+    [InlineData("AT2040USB", "Microphone — AT2040USB", false)]
+    [InlineData("HD Pro Webcam C920", null, false)]
+    public void IsOtherNoiseRemovalMicrophone_RecognisesOtherAppsVirtualMicrophones(string? device, string? display, bool expected)
+    {
+        Assert.Equal(expected, EndpointPlanner.IsOtherNoiseRemovalMicrophone(device, display));
+    }
+
     private static Dictionary<string, RegistryValueSnapshot> EmptySlots() =>
         ProductConstants.ApoSlotNames.ToDictionary(name => name, _ => RegistryValueSnapshot.Missing());
 }

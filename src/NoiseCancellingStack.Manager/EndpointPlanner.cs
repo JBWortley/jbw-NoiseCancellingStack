@@ -127,6 +127,29 @@ public static class EndpointPlanner
         return EchoCancellerDecision.Attach;
     }
 
+    /// <summary>
+    /// Equalizer APO versions the manager works with: the bundled 1.4.2 and later 1.4 releases, so an
+    /// update a user accepts does not lock them out of repair, upgrade, or the tray switch. A newer
+    /// minor or major version may change Equalizer APO's registry layout and is refused.
+    /// </summary>
+    public static bool IsCompatibleEqualizerApoVersion(string? version)
+    {
+        if (version is null || !Version.TryParse(version.Trim(), out var parsed) || !Version.TryParse(ProductConstants.EqualizerApoVersion, out var bundled))
+        {
+            return false;
+        }
+        return parsed.Major == bundled.Major && parsed.Minor == bundled.Minor && Math.Max(parsed.Build, 0) >= bundled.Build;
+    }
+
+    // Virtual microphones that carry another app's noise removal. Filtering them again would stack
+    // suppressors (metallic speech, lost syllables, added delay), so they are left alone.
+    private static readonly string[] OtherNoiseRemovalMicrophones = ["NVIDIA Broadcast", "RTX Voice", "Krisp"];
+
+    public static bool IsOtherNoiseRemovalMicrophone(string? deviceName, string? displayName) =>
+        OtherNoiseRemovalMicrophones.Any(name =>
+            (deviceName?.Contains(name, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (displayName?.Contains(name, StringComparison.OrdinalIgnoreCase) ?? false));
+
     private static bool IsEqualizerApo(RegistryValueSnapshot value, string clsid) =>
         value.Exists
         && value.Kind is Microsoft.Win32.RegistryValueKind.String or Microsoft.Win32.RegistryValueKind.ExpandString

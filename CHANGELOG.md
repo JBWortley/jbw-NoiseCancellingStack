@@ -6,6 +6,14 @@
 - Fixed: Equalizer APO's untouched demo configuration (−6 dB preamp, bass-boost include, flat graphic EQ) stayed active beside the managed block. It made microphones quieter and changed any speaker ticked in the Device Selector. Setup now replaces it, after backing it up, and keeps a configuration the user edited.
 - Fixed: uninstall was cancelled whenever another program, typically Equalizer APO's Device Selector, had changed a microphone setting after installation. It now leaves those settings as they are, reports them, removes any remaining reference to the echo canceller, archives the journal with the backups, and finishes. It stops (exit code 3) only if one of this product's own values cannot be restored.
 - Setup explains Equalizer APO's Device Selector before it opens: nothing needs to be selected, and speakers should stay unticked.
+- Equalizer APO's Device Selector is respected after installation, with no conflict reported:
+  - Reinstalling Equalizer APO on a managed microphone hands that attachment to it, and the microphone stays filtered.
+  - Unticking a microphone leaves it unfiltered on later repairs.
+  - Ticking it again, or running the installer again, filters it again.
+- Virtual microphones of NVIDIA Broadcast, RTX Voice and Krisp are left alone.
+- An unreadable journal no longer blocks install, repair or uninstall. It is set aside with the backups, and uninstall still sweeps echo-canceller references and FILTERED names.
+- The uninstaller removes leftover echo-canceller references itself, even if the manager is missing. Restarts Windows Audio when it removed any. Deletes files still loaded at the next restart.
+- Setup refuses Windows on Arm, whose audio engine cannot load the x64 effects. Allows one setup at a time. Turns off the update check of an Equalizer APO it installed. Accepts later Equalizer APO 1.4 releases instead of requiring exactly 1.4.2.
 - Setup warns before installing when it finds NVIDIA Broadcast (its uninstall entry, its program, or its virtual microphone). The stack also filters Broadcast's virtual microphone, so running both can process speech more than once: double suppression, metallic speech, lost quiet syllables, and added latency. Setup can be cancelled at the warning; a silent setup only logs it. The README's "Running alongside NVIDIA Broadcast" section explains the options, including turning **Filter microphones** off from the tray icon.
 
 ## 1.2.0 (2026-11-26, pre-release)

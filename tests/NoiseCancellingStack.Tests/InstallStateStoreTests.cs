@@ -180,6 +180,26 @@ public sealed class InstallStateStoreTests
     }
 
     [Fact]
+    public void ReleasedEndpoints_RoundTripAndRejectNonGuidsOrDuplicates()
+    {
+        WithStore((store, path) =>
+        {
+            store.Save(new InstallState { ReleasedEndpoints = ["{15151515-1515-1515-1515-151515151515}"] });
+            Assert.Single(store.Load().ReleasedEndpoints);
+
+            Assert.Throws<InvalidDataException>(() => store.Save(new InstallState { ReleasedEndpoints = [@"..\x"] }));
+            Assert.Throws<InvalidDataException>(() => store.Save(new InstallState
+            {
+                ReleasedEndpoints = ["{16161616-1616-1616-1616-161616161616}", "{16161616-1616-1616-1616-161616161616}"]
+            }));
+
+            // Journals before 1.2.1 have no such list.
+            File.WriteAllText(path, "{\"SchemaVersion\":\"1\",\"Endpoints\":[]}");
+            Assert.Empty(store.Load().ReleasedEndpoints);
+        });
+    }
+
+    [Fact]
     public void Archive_MovesTheJournalOutOfTheWaySoReinstallStartsClean()
     {
         WithStore((store, path) =>

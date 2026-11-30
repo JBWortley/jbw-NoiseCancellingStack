@@ -26,7 +26,7 @@ public sealed class InstallerEngine
             ProductConstants.WebRtcPluginPath,
             GeneratedPayloadHashes.WebRtcApmPluginSha256);
         payloads.ValidateEchoCanceller(ProductConstants.EchoCancellerPath, GeneratedPayloadHashes.EchoCancellerApoSha256);
-        var state = stateStore.Load();
+        var state = LoadOrSetAside(out _);
         var configDirectory = GetEqualizerApoConfigDirectory();
         // A nonempty journal can drive elevated registry restoration. Only accept one when the
         // protected Equalizer APO config proves that a prior managed installation created it.
@@ -63,7 +63,8 @@ public sealed class InstallerEngine
         state.EqualizerApoConfigPath = configDirectory;
         stateStore.Save(state);
 
-        var endpointReport = new EndpointRegistry(stateStore, logger).AttachAll(state);
+        // An explicit install also re-attaches microphones another tool took Equalizer APO off.
+        var endpointReport = new EndpointRegistry(stateStore, logger).AttachAll(state, reattachReleased: forceAudioRestart);
         Merge(report, endpointReport);
         stateStore.Save(state);
 
@@ -91,7 +92,7 @@ public sealed class InstallerEngine
 
     public OperationReport Uninstall()
     {
-        var state = stateStore.Load();
+        var state = LoadOrSetAside(out var journalSetAside);
         var configDirectory = TryGetEqualizerApoConfigDirectory();
         if (configDirectory is not null
             && state.EqualizerApoConfigPath is not null
@@ -128,11 +129,17 @@ public sealed class InstallerEngine
             logger.Write("Settings changed by other programs were left as they are; finishing the uninstall.");
         }
 
-        // No microphone may keep pointing at the echo canceller once its class is unregistered.
-        registry.RemoveDanglingEchoCancellerReferences(report);
+        // No microphone may keep pointing at the echo canceller once its class is unregistered, and
+        // none keeps a FILTERED name no record restored (an unreadable journal leaves no records).
+        var swept = registry.RemoveDanglingEchoCancellerReferences(report);
+        swept += registry.RemoveLeftoverFilteredLabels(report);
         if (report.RollbackIncomplete)
         {
             return report;
+        }
+        if (journalSetAside)
+        {
+            report.Messages.Add("The installation journal was unreadable; only safety sweeps were possible. See the backups.");
         }
 
         if (!string.IsNullOrWhiteSpace(configDirectory))
@@ -167,12 +174,31 @@ public sealed class InstallerEngine
             report.Messages.Add($"Could not delete maintenance task: {ex.Message}");
         }
 
-        if (report.ConfigChanged || report.Restored > 0)
+        // Restart so Windows Audio unloads the echo canceller before setup deletes its file.
+        if (report.ConfigChanged || report.Restored > 0 || swept > 0)
         {
             TryRestartAudio(report);
         }
 
         return report;
+    }
+
+    // A journal that cannot be read must not block install, repair or uninstall forever. It is never
+    // trusted either: it is moved to the backups untouched and work continues from an empty journal.
+    private InstallState LoadOrSetAside(out bool setAside)
+    {
+        try
+        {
+            setAside = false;
+            return stateStore.Load();
+        }
+        catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException)
+        {
+            var archived = stateStore.Archive(ProductConstants.BackupDirectory, "unreadable");
+            logger.Write($"The installation journal could not be read ({ex.Message}); moved it to {archived} and continued without it.");
+            setAside = true;
+            return new InstallState();
+        }
     }
 
     public IReadOnlyList<EndpointSummary> Status() => new EndpointRegistry(stateStore, logger).List();
@@ -183,18 +209,21 @@ public sealed class InstallerEngine
 
     private void ValidatePlatformAndEqualizerApo()
     {
-        if (!OperatingSystem.IsWindowsVersionAtLeast(10) || !Environment.Is64BitOperatingSystem || !Environment.Is64BitProcess)
+        // Windows on Arm runs this x64 manager under emulation, but its audio engine is Arm64 and can
+        // never load the x64 Equalizer APO, plug-ins, or echo canceller.
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10)
+            || !Environment.Is64BitProcess
+            || System.Runtime.InteropServices.RuntimeInformation.OSArchitecture != System.Runtime.InteropServices.Architecture.X64)
         {
-            throw new PlatformNotSupportedException("Windows 10/11 x64 is required.");
+            throw new PlatformNotSupportedException("Windows 10/11 on an x64 (Intel or AMD) processor is required.");
         }
 
         var installedVersion = GetInstalledEqualizerApoVersion();
-        if (!string.Equals(installedVersion, ProductConstants.EqualizerApoVersion, StringComparison.Ordinal))
+        if (!EndpointPlanner.IsCompatibleEqualizerApoVersion(installedVersion))
         {
             throw new InvalidOperationException(
-                $"Equalizer APO {ProductConstants.EqualizerApoVersion} is required; found {installedVersion ?? "none"}.");
+                $"Equalizer APO {ProductConstants.EqualizerApoVersion} or a later 1.4 release is required; found {installedVersion ?? "none"}.");
         }
-
     }
 
     private static string? GetInstalledEqualizerApoVersion()

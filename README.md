@@ -137,7 +137,7 @@ The WebRTC adapter adds a fixed 10 ms delay at 16 kHz. It suppresses stationary 
 
 NVIDIA Broadcast adds its own virtual devices, `Microphone (NVIDIA Broadcast)` and `Speakers (NVIDIA Broadcast)`, and applications get its noise and room echo removal only when they select them. Running it at the same time as this stack is not recommended:
 
-- **Double processing:** Broadcast's virtual microphone is fed by your physical microphone, which this stack has normally already filtered. The virtual microphone is also a Windows capture endpoint, so the stack can filter it again (it then appears as `Microphone FILTERED (NVIDIA Broadcast)`). Stacked noise suppressors can make speech sound metallic or underwater, pump, or lose quiet syllables.
+- **Double processing:** Broadcast's virtual microphone is fed by your physical microphone, which this stack filters. The stack leaves the virtual microphones of NVIDIA Broadcast, RTX Voice, and Krisp alone, but the physical microphone underneath is still filtered before Broadcast processes it again. Stacked noise suppressors can make speech sound metallic or underwater, pump, or lose quiet syllables.
 - **Echo cancellation:** the echo canceller's reference is Windows' copy of the audio sent to the default output. If `Speakers (NVIDIA Broadcast)` is the default output, which NVIDIA also advises against, that copy may differ from what the real speakers play, and less echo may be removed. Broadcast's own room echo removal may also interact with it.
 - **Latency:** each processing stage adds its own delay.
 
@@ -145,8 +145,8 @@ Use one or the other. If you keep both installed, either turn off **Filter micro
 
 ## Install
 
-1. Download the complete v1.2.0 release set from [GitHub Releases](https://github.com/JBWortley/jbw-NoiseCancellingStack/releases), keeping the installer and checksum manifest together.
-2. Verify `NoiseCancellingStack-Setup-1.2.0.exe` against `SHA256SUMS.txt` obtained through a trusted channel.
+1. Download the complete v1.2.1 release set from [GitHub Releases](https://github.com/JBWortley/jbw-NoiseCancellingStack/releases), keeping the installer and checksum manifest together.
+2. Verify `NoiseCancellingStack-Setup-1.2.1.exe` against `SHA256SUMS.txt` obtained through a trusted channel.
 3. End active calls and recordings; setup briefly restarts Windows Audio when required.
 4. Run the installer and approve the administrator prompt.
 5. Open **Microphone status** and confirm the intended endpoint reports `RNNOISE`, `WEBRTC`, or `PASSTHROUGH` for its current rate.
@@ -160,7 +160,16 @@ The package is fully offline. If Equalizer APO is absent, setup installs the bun
 - Leave speakers and headphones unticked. Equalizer APO attaches to whatever you tick there, but Noise Cancelling Stack's configuration only processes microphones, and setup removes Equalizer APO's demo settings (a −6 dB preamp and a bass boost) that would otherwise change every device it is attached to.
 - To take Equalizer APO off a speaker you ticked, reopen **Device Selector** from the Start menu (Equalizer APO folder) and untick it.
 
-There is no microphone selection in Noise Cancelling Stack: every microphone is filtered. Use the tray icon to turn filtering off.
+Setup filters every microphone. Afterwards, Equalizer APO's Device Selector works as a per-microphone switch:
+- **Unticking a microphone there** takes Equalizer APO off it. Noise Cancelling Stack respects that: it removes its own changes from that microphone and leaves it unfiltered on later repairs.
+- **Ticking it again,** or running the installer again, filters it again.
+
+The tray icon turns filtering off for every microphone at once.
+
+Setup also:
+- turns off the automatic update check that Equalizer APO's installer enables, when setup installed Equalizer APO itself. If you update Equalizer APO anyway, later 1.4 releases keep working; a 1.5 or later release is refused until this project supports it;
+- leaves the virtual microphones of NVIDIA Broadcast, RTX Voice and Krisp alone, because they already carry another app's noise removal;
+- refuses to install on Windows on Arm (Snapdragon PCs). The Arm audio engine cannot load the x64 effects.
 
 ## Maintenance and recovery
 
@@ -194,6 +203,8 @@ During uninstall:
 - **No microphone is left pointing at the echo canceller:** any remaining reference to it is removed before its files are.
 - **The journal of the preserved endpoints is archived** with the backups, so a later installation starts clean.
 - **Uninstall stops** only when one of this product's own values cannot be restored, for example if access is denied.
+- **An unreadable or damaged journal never blocks install, repair, or uninstall.** It is moved to the backups untouched, and uninstall still runs the safety sweeps: echo-canceller references and FILTERED names.
+- **The uninstaller checks for echo-canceller references itself,** even if the manager is missing. Files still loaded at uninstall are deleted at the next restart.
 
 The existing Equalizer APO configuration is retained. This project owns only a marked include block and `NoiseCancellingStack.txt`. Equalizer APO itself is deliberately left installed during uninstall because another application may depend on it.
 

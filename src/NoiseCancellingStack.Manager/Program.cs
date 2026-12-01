@@ -28,16 +28,15 @@ public static class Program
                 // install, repair, and uninstall. Uninstall stops it before restoring anything.
                 return RawCaptureWatcher.Run(new InstallStateStore(), logger, CancellationToken.None);
             }
-            using var mutex = new Mutex(initiallyOwned: true, @"Global\NoiseCancellingStack.Manager", out var ownsMutex);
-            if (!ownsMutex)
-            {
-                throw new InvalidOperationException("Another Noise Cancelling Stack operation is already running.");
-            }
+            using var mutex = AcquireOperationLock(logger);
 
             var engine = new InstallerEngine(new InstallStateStore(), logger);
             return operation switch
             {
-                "install" => Report(engine.InstallOrRepair(createMaintenanceTask: true, forceAudioRestart: true), logger),
+                "install" => Report(engine.InstallOrRepair(
+                    createMaintenanceTask: true,
+                    forceAudioRestart: true,
+                    chosenExclusions: ReadChosenExclusions(args)), logger),
                 "repair" => Report(engine.InstallOrRepair(
                     createMaintenanceTask: !args.Contains("--scheduled", StringComparer.OrdinalIgnoreCase),
                     forceAudioRestart: false), logger),
@@ -58,6 +57,62 @@ public static class Program
         }
     }
 
+    private const string ExcludeMicrophonesOption = "--exclude-microphones=";
+
+    // Setup's microphone page: "--exclude-microphones={id};{id}", or "--exclude-microphones=" to
+    // filter every microphone. Absent means keep the recorded choice.
+    private static IReadOnlyList<string>? ReadChosenExclusions(string[] args)
+    {
+        var option = args.LastOrDefault(arg => arg.StartsWith(ExcludeMicrophonesOption, StringComparison.OrdinalIgnoreCase));
+        return option is null ? null : MicrophoneChoice.Parse(option[ExcludeMicrophonesOption.Length..]);
+    }
+
+    // The watcher holds this lock for a few seconds when it applies a tray choice, so wait for it
+    // instead of failing. A lock abandoned by a killed process is taken over: every endpoint change
+    // is journaled first, so the interrupted operation is recovered by this one.
+    private static OperationLock AcquireOperationLock(OperationLogger logger)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(2);
+        for (;;)
+        {
+            Mutex? mutex = null;
+            try
+            {
+                mutex = new Mutex(initiallyOwned: false, ProductConstants.OperationMutexName);
+                var remaining = deadline - DateTime.UtcNow;
+                if (mutex.WaitOne(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero))
+                {
+                    return new OperationLock(mutex);
+                }
+            }
+            catch (AbandonedMutexException)
+            {
+                logger.Write("A previous operation was interrupted; recovering it.");
+                return new OperationLock(mutex!);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Held by a SYSTEM operation whose lock administrators may wait on but not open fully.
+            }
+            mutex?.Dispose();
+            if (DateTime.UtcNow >= deadline)
+            {
+                throw new InvalidOperationException("Another Noise Cancelling Stack operation is still running after two minutes.");
+            }
+            Thread.Sleep(TimeSpan.FromSeconds(1));
+        }
+    }
+
+    /// <summary>The held operation lock; released on dispose so a waiter never sees it abandoned.</summary>
+    internal sealed class OperationLock(Mutex mutex) : IDisposable
+    {
+        public void Dispose()
+        {
+            mutex.ReleaseMutex();
+            mutex.Dispose();
+        }
+    }
+
     private static void EnsureAdministrator()
     {
         using var identity = WindowsIdentity.GetCurrent();
@@ -73,7 +128,7 @@ public static class Program
         logger.Write(
             $"Result: attached={report.Attached}, echo-cancellers-attached={report.EchoCancellersAttached}, " +
             $"echo-cancellers-removed={report.EchoCancellersRemoved}, " +
-            $"already-attached={report.AlreadyAttached}, restored={report.Restored}, " +
+            $"already-attached={report.AlreadyAttached}, released={report.Released}, restored={report.Restored}, " +
             $"skipped={report.Skipped}, conflicts={report.Conflicts}.");
         foreach (var message in report.Messages)
         {
@@ -104,6 +159,16 @@ public static class Program
             var desired = FilteringControl.ReadDesired(hklm);
             logger.Write($"Filtering (tray icon): {(applied ? "on" : "off")}" +
                 (applied == desired ? "." : $"; turning {(desired ? "on" : "off")} once the watcher applies it."));
+            var unfiltered = MicrophoneChoice.ReadApplied(hklm) ?? [];
+            var names = endpoints.ToDictionary(item => item.EndpointId, item => item.DisplayName, StringComparer.OrdinalIgnoreCase);
+            logger.Write(unfiltered.Count == 0
+                ? "Microphones chosen to stay unfiltered: none."
+                : "Microphones chosen to stay unfiltered: " +
+                    string.Join(", ", unfiltered.Select(id => names.TryGetValue(id, out var name) ? $"{name} ({id})" : id)) + ".");
+            if (MicrophoneChoice.IsPending(hklm))
+            {
+                logger.Write("A newer microphone choice is waiting for the watcher to apply it.");
+            }
         }
         return ExitSuccess;
     }

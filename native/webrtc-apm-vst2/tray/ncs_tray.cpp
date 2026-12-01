@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 //
-// Noise Cancelling Stack tray icon. Runs unelevated in the user's session and gives the user three
-// controls: turn filtering on or off, start the icon with Windows, and close the icon.
+// Noise Cancelling Stack tray icon. Runs unelevated in the user's session and gives the user four
+// controls: turn filtering on or off, choose which microphones are filtered, start the icon with
+// Windows, and close the icon.
 //
 // Filtering is machine-wide and needs administrator rights to change, so the icon never changes it
-// itself: it writes HKLM\SOFTWARE\NoiseCancellingStack\UserControl\FilteringEnabled, a value setup
-// makes writable by standard users, and the SYSTEM watcher applies it. The watcher records the
-// state it has applied in HKLM\SOFTWARE\NoiseCancellingStack\AppliedFilteringEnabled, which the
-// icon shows. Closing the icon changes nothing about filtering.
+// itself: it writes values under HKLM\SOFTWARE\NoiseCancellingStack\UserControl, a key setup makes
+// writable by standard users, and the SYSTEM watcher applies them:
+//   FilteringEnabled     (DWORD)         filtering on or off; applied state: AppliedFilteringEnabled
+//   ExcludedMicrophones  (REG_MULTI_SZ)  endpoint IDs left unfiltered; applied: AppliedExcludedMicrophones
+// The applied values live in HKLM\SOFTWARE\NoiseCancellingStack, and the icon shows them. Closing
+// the icon changes nothing about filtering.
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -17,8 +20,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cwchar>
+#include <cwctype>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -27,6 +33,14 @@ constexpr wchar_t kSettingsKey[] = L"SOFTWARE\\NoiseCancellingStack";
 constexpr wchar_t kUserControlKey[] = L"SOFTWARE\\NoiseCancellingStack\\UserControl";
 constexpr wchar_t kFilteringValue[] = L"FilteringEnabled";
 constexpr wchar_t kAppliedValue[] = L"AppliedFilteringEnabled";
+constexpr wchar_t kExcludedValue[] = L"ExcludedMicrophones";
+constexpr wchar_t kAppliedExcludedValue[] = L"AppliedExcludedMicrophones";
+// The machine's capture endpoints, as the manager and setup read them. Windows' audio API would list
+// a remote session's redirected devices instead, which this product never filters. Users may read it.
+constexpr wchar_t kCaptureRoot[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Capture";
+constexpr wchar_t kConnectionNameProperty[] = L"{a45c254e-df1c-4efd-8020-67d146a850e0},2";
+constexpr wchar_t kDeviceNameProperty[] = L"{b3f8fa53-0004-438e-9003-51a46e139bfc},6";
+constexpr DWORD kDeviceStateActive = 1;
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kRunValue[] = L"Noise Cancelling Stack";
 constexpr wchar_t kUserSettingsKey[] = L"Software\\NoiseCancellingStack";
@@ -36,14 +50,29 @@ constexpr UINT kIconId = 1;
 constexpr UINT_PTR kRefreshTimer = 1;
 constexpr UINT kRefreshMilliseconds = 1500;
 
-enum Command : UINT { kToggleFiltering = 100, kToggleStartup, kClose };
+enum Command : UINT { kToggleFiltering = 100, kToggleStartup, kClose, kMicrophoneBase = 1000 };
+constexpr size_t kMaxMicrophones = 64;
 enum class Look { kOn, kOff, kPending, kMissing };
 
+using IdList = std::vector<std::wstring>;  // lower-case endpoint IDs, sorted, distinct
+
 struct Status {
-  bool installed = false;  // the control key exists (setup has run)
-  bool desired = true;     // what the user asked for
-  bool applied = true;     // what the watcher has applied
+  bool installed = false;      // the control key exists (setup has run)
+  bool desired = true;         // what the user asked for
+  bool applied = true;         // what the watcher has applied
+  IdList unfiltered;           // microphones the user chose to leave unfiltered
+  IdList appliedUnfiltered;    // the choice the watcher has applied
+  bool choicePending = false;  // the two differ
 };
+
+struct Microphone {
+  std::wstring id;    // the endpoint's registry key name, lower-case
+  std::wstring name;  // "Connection (Device)" without the " FILTERED" label
+  bool otherNoiseRemoval = false;
+};
+
+// The microphones in the menu that is (or was last) open, indexed by command - kMicrophoneBase.
+std::vector<Microphone> g_menuMicrophones;
 
 UINT g_taskbarCreated = 0;
 HICON g_icons[4] = {};
@@ -58,6 +87,39 @@ DWORD ReadDword(HKEY root, const wchar_t* key, const wchar_t* name, DWORD fallba
       : fallback;
 }
 
+std::wstring Lower(std::wstring text) {
+  std::transform(text.begin(), text.end(), text.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+  return text;
+}
+
+void SortUnique(IdList& ids) {
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+}
+
+bool Contains(const IdList& ids, const std::wstring& id) { return std::binary_search(ids.begin(), ids.end(), id); }
+
+// Reads a REG_MULTI_SZ list of endpoint IDs. Returns false when the value is absent or unreadable.
+bool ReadIdList(const wchar_t* key, const wchar_t* name, IdList& ids) {
+  ids.clear();
+  DWORD size = 0;
+  if (RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_MULTI_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, nullptr, &size)
+      != ERROR_SUCCESS) {
+    return false;
+  }
+  std::vector<wchar_t> buffer(size / sizeof(wchar_t) + 2, L'\0');
+  size = static_cast<DWORD>(buffer.size() * sizeof(wchar_t));
+  if (RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_MULTI_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, buffer.data(), &size)
+      != ERROR_SUCCESS) {
+    return false;
+  }
+  for (const wchar_t* item = buffer.data(); *item != L'\0'; item += wcslen(item) + 1) {
+    ids.push_back(Lower(item));
+  }
+  SortUnique(ids);
+  return true;
+}
+
 Status ReadStatus() {
   Status status;
   HKEY key = nullptr;
@@ -66,12 +128,18 @@ Status ReadStatus() {
   if (key != nullptr) RegCloseKey(key);
   status.desired = ReadDword(HKEY_LOCAL_MACHINE, kUserControlKey, kFilteringValue, 1) != 0;
   status.applied = ReadDword(HKEY_LOCAL_MACHINE, kSettingsKey, kAppliedValue, 1) != 0;
+  const bool applied = ReadIdList(kSettingsKey, kAppliedExcludedValue, status.appliedUnfiltered);
+  if (ReadIdList(kUserControlKey, kExcludedValue, status.unfiltered)) {
+    status.choicePending = status.unfiltered != status.appliedUnfiltered;
+  } else if (applied) {
+    status.unfiltered = status.appliedUnfiltered;  // no choice recorded yet: show what is applied
+  }
   return status;
 }
 
 Look LookFor(const Status& status) {
   if (!status.installed) return Look::kMissing;
-  if (status.desired != status.applied) return Look::kPending;
+  if (status.desired != status.applied || status.choicePending) return Look::kPending;
   return status.applied ? Look::kOn : Look::kOff;
 }
 
@@ -80,11 +148,145 @@ const wchar_t* TooltipFor(const Status& status) {
     case Look::kOn: return L"Noise Cancelling Stack: microphones filtered";
     case Look::kOff: return L"Noise Cancelling Stack: filtering off (microphones unprocessed)";
     case Look::kPending:
+      if (status.desired == status.applied) return L"Noise Cancelling Stack: applying your microphone choice...";
       return status.desired ? L"Noise Cancelling Stack: turning filtering on..."
                             : L"Noise Cancelling Stack: turning filtering off...";
     case Look::kMissing: break;
   }
   return L"Noise Cancelling Stack is not installed; run setup or Repair all microphones";
+}
+
+// --- Microphones: the machine's active capture endpoints.
+
+std::wstring ReadString(const std::wstring& key, const wchar_t* name) {
+  DWORD size = 0;
+  if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), name, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, nullptr, &size)
+      != ERROR_SUCCESS || size == 0) {
+    return std::wstring();
+  }
+  std::vector<wchar_t> buffer(size / sizeof(wchar_t) + 1, L'\0');
+  size = static_cast<DWORD>(buffer.size() * sizeof(wchar_t));
+  if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), name, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, buffer.data(), &size)
+      != ERROR_SUCCESS) {
+    return std::wstring();
+  }
+  return std::wstring(buffer.data());
+}
+
+// The manager adds " FILTERED" to the names of microphones it filters; the menu's tick says that.
+std::wstring Unlabel(std::wstring name) {
+  const size_t label = name.find(L" FILTERED");
+  if (label != std::wstring::npos) name.erase(label, 9);
+  return name;
+}
+
+// Must match EndpointPlanner.IsOtherNoiseRemovalMicrophone in the manager, which leaves these alone.
+bool IsOtherNoiseRemoval(const std::wstring& text) {
+  const std::wstring lower = Lower(text);
+  return lower.find(L"nvidia broadcast") != std::wstring::npos || lower.find(L"rtx voice") != std::wstring::npos
+      || lower.find(L"krisp") != std::wstring::npos;
+}
+
+// The same rows as setup's Microphones page: connected, enabled endpoints (DEVICE_STATE_ACTIVE),
+// named "Connection (Device)" as Windows names them.
+std::vector<Microphone> ListMicrophones() {
+  std::vector<Microphone> microphones;
+  HKEY capture = nullptr;
+  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kCaptureRoot, 0, KEY_ENUMERATE_SUB_KEYS | KEY_WOW64_64KEY, &capture) != ERROR_SUCCESS) {
+    return microphones;
+  }
+  for (DWORD index = 0; microphones.size() < kMaxMicrophones; ++index) {
+    wchar_t keyName[64];
+    DWORD keyLength = static_cast<DWORD>(std::size(keyName));
+    const LSTATUS result = RegEnumKeyExW(capture, index, keyName, &keyLength, nullptr, nullptr, nullptr, nullptr);
+    if (result == ERROR_NO_MORE_ITEMS) break;
+    if (result != ERROR_SUCCESS) continue;  // a name longer than any endpoint ID
+    const std::wstring endpoint = std::wstring(kCaptureRoot) + L"\\" + keyName;
+    if ((ReadDword(HKEY_LOCAL_MACHINE, endpoint.c_str(), L"DeviceState", 0) & 0xF) != kDeviceStateActive) continue;
+    const std::wstring properties = endpoint + L"\\Properties";
+    std::wstring connection = Unlabel(ReadString(properties, kConnectionNameProperty));
+    const std::wstring device = ReadString(properties, kDeviceNameProperty);
+    if (connection.empty()) connection = L"Microphone";
+    Microphone microphone;
+    microphone.id = Lower(keyName);
+    microphone.name = device.empty() ? connection : connection + L" (" + device + L")";
+    microphone.otherNoiseRemoval = IsOtherNoiseRemoval(connection + L" " + device);
+    microphones.push_back(microphone);
+  }
+  RegCloseKey(capture);
+  std::sort(microphones.begin(), microphones.end(),
+            [](const Microphone& a, const Microphone& b) { return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0; });
+  return microphones;
+}
+
+// Menu text treats '&' as a mnemonic marker; device names are shown literally.
+std::wstring MenuText(const std::wstring& text) {
+  std::wstring escaped;
+  for (wchar_t c : text) {
+    escaped += c;
+    if (c == L'&') escaped += L'&';
+  }
+  return escaped;
+}
+
+bool WriteUnfiltered(HWND window, IdList ids) {
+  SortUnique(ids);
+  std::vector<wchar_t> data;
+  for (const std::wstring& id : ids) {
+    data.insert(data.end(), id.begin(), id.end());
+    data.push_back(L'\0');
+  }
+  data.push_back(L'\0');
+  if (ids.empty()) data.push_back(L'\0');
+  HKEY key = nullptr;
+  LSTATUS result = RegOpenKeyExW(HKEY_LOCAL_MACHINE, kUserControlKey, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key);
+  if (result == ERROR_SUCCESS) {
+    result = RegSetValueExW(key, kExcludedValue, 0, REG_MULTI_SZ, reinterpret_cast<const BYTE*>(data.data()),
+                            static_cast<DWORD>(data.size() * sizeof(wchar_t)));
+    RegCloseKey(key);
+  }
+  if (result != ERROR_SUCCESS) {
+    if (window != nullptr) {  // the command-line hook reports through its exit code instead
+      wchar_t message[256];
+      swprintf_s(message, L"Could not change which microphones are filtered (error %ld).\n\n"
+                          L"Run \"Repair all microphones\" from the Start menu, then try again.", static_cast<long>(result));
+      MessageBoxW(window, message, L"Noise Cancelling Stack", MB_OK | MB_ICONWARNING);
+    }
+    return false;
+  }
+  return true;
+}
+
+// Ticked means filtered. Unticking adds the microphone to the list left unfiltered; the watcher
+// then gives it back exactly the settings it had, and ticking it filters it again.
+bool ToggleMicrophone(HWND window, const std::wstring& id) {
+  IdList unfiltered = ReadStatus().unfiltered;
+  const auto found = std::find(unfiltered.begin(), unfiltered.end(), id);
+  if (found == unfiltered.end()) {
+    unfiltered.push_back(id);
+  } else {
+    unfiltered.erase(found);
+  }
+  return WriteUnfiltered(window, unfiltered);
+}
+
+// "--list-microphones <file>": writes what the Microphones menu would show, one microphone per line
+// (endpoint ID, filtered/unfiltered/left-alone, name), for support and the clean-machine test.
+int ListMicrophonesTo(const wchar_t* path) {
+  const Status status = ReadStatus();
+  int code = 1;
+  FILE* file = nullptr;
+  if (_wfopen_s(&file, path, L"w, ccs=UTF-8") == 0 && file != nullptr) {
+    for (const Microphone& microphone : ListMicrophones()) {
+      const wchar_t* state = microphone.otherNoiseRemoval ? L"left-alone"
+          : Contains(status.unfiltered, microphone.id)     ? L"unfiltered"
+                                                           : L"filtered";
+      fwprintf(file, L"%ls\t%ls\t%ls\n", microphone.id.c_str(), state, microphone.name.c_str());
+    }
+    fclose(file);
+    code = 0;
+  }
+  return code;
 }
 
 std::wstring ExecutablePath() {
@@ -245,6 +447,31 @@ void ShowMenu(HWND window) {
   if (menu == nullptr) return;
   AppendMenuW(menu, MF_STRING | (status.desired ? MF_CHECKED : 0) | (status.installed ? 0 : MF_GRAYED),
               kToggleFiltering, L"Filter microphones");
+
+  HMENU microphones = CreatePopupMenu();
+  if (microphones != nullptr) {
+    g_menuMicrophones = ListMicrophones();
+    if (g_menuMicrophones.empty()) {
+      AppendMenuW(microphones, MF_STRING | MF_GRAYED, 0, L"No microphones connected");
+    }
+    for (size_t index = 0; index < g_menuMicrophones.size(); ++index) {
+      const Microphone& microphone = g_menuMicrophones[index];
+      std::wstring text = MenuText(microphone.name);
+      UINT flags = MF_STRING;
+      if (microphone.otherNoiseRemoval) {
+        text += L" (another noise-removal app's; left alone)";
+        flags |= MF_GRAYED;
+      } else {
+        const bool unfiltered = Contains(status.unfiltered, microphone.id);
+        if (!unfiltered) flags |= MF_CHECKED;
+        if (status.choicePending && unfiltered != Contains(status.appliedUnfiltered, microphone.id)) text += L" (applying...)";
+      }
+      if (!status.installed) flags |= MF_GRAYED;
+      AppendMenuW(microphones, flags, kMicrophoneBase + index, text.c_str());
+    }
+    AppendMenuW(menu, MF_POPUP | (status.installed ? 0 : MF_GRAYED), reinterpret_cast<UINT_PTR>(microphones), L"Microphones");
+  }
+
   AppendMenuW(menu, MF_STRING | (StartsWithWindows() ? MF_CHECKED : 0), kToggleStartup, L"Start with Windows");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, kClose, L"Close");
@@ -287,8 +514,14 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         case kClose:
           DestroyWindow(window);
           return 0;
-        default:
+        default: {
+          const UINT command = LOWORD(wParam);
+          if (command >= kMicrophoneBase && command - kMicrophoneBase < g_menuMicrophones.size()) {
+            if (ToggleMicrophone(window, g_menuMicrophones[command - kMicrophoneBase].id)) UpdateIcon(window, false);
+            return 0;
+          }
           break;
+        }
       }
       break;
     case WM_DESTROY: {
@@ -319,6 +552,17 @@ void EnablePerMonitorDpiAwareness() {
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
+  // Support and test hooks doing exactly what the Microphones menu does; they exit at once.
+  int argc = 0;
+  LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (argv != nullptr) {
+    int code = -1;
+    if (argc >= 3 && _wcsicmp(argv[1], L"--list-microphones") == 0) code = ListMicrophonesTo(argv[2]);
+    if (argc >= 3 && _wcsicmp(argv[1], L"--toggle-microphone") == 0) code = ToggleMicrophone(nullptr, Lower(argv[2])) ? 0 : 1;
+    LocalFree(argv);
+    if (code >= 0) return code;
+  }
+
   // "--install" (from setup, as the signed-in user): start with Windows unless the user turned it off.
   if (commandLine != nullptr && wcsstr(commandLine, L"--install") != nullptr
       && ReadDword(HKEY_CURRENT_USER, kUserSettingsKey, kStartWithWindowsValue, 1) != 0) {

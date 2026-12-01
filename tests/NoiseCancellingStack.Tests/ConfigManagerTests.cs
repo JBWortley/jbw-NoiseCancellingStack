@@ -241,15 +241,15 @@ public sealed class ConfigManagerTests
             var logger = new TestLogger();
             var mainBefore = File.ReadAllText(Path.Combine(directory, "config.txt"));
 
-            Assert.True(ConfigManager.SetFiltering(directory, RnNoisePlugin, WebRtcPlugin, enabled: false, logger));
+            Assert.True(ConfigManager.SetFiltering(directory, RnNoisePlugin, WebRtcPlugin, enabled: false, null, logger));
             Assert.Equal(ConfigManager.BuildDisabledManagedConfig(), File.ReadAllText(Path.Combine(directory, ConfigManager.ManagedFileName)));
             Assert.Equal(mainBefore, File.ReadAllText(Path.Combine(directory, "config.txt")));
             // A turned-off installation is still ours: repair may run and uninstall may remove it.
             Assert.True(ConfigManager.IsManagedInstallation(directory, RnNoisePlugin, WebRtcPlugin));
             Assert.True(ConfigManager.IsTrustedManagedInstallation(directory, RnNoisePlugin, WebRtcPlugin));
-            Assert.False(ConfigManager.SetFiltering(directory, RnNoisePlugin, WebRtcPlugin, enabled: false, logger));
+            Assert.False(ConfigManager.SetFiltering(directory, RnNoisePlugin, WebRtcPlugin, enabled: false, null, logger));
 
-            Assert.True(ConfigManager.SetFiltering(directory, RnNoisePlugin, WebRtcPlugin, enabled: true, logger));
+            Assert.True(ConfigManager.SetFiltering(directory, RnNoisePlugin, WebRtcPlugin, enabled: true, null, logger));
             Assert.Equal(ConfigManager.BuildManagedConfig(RnNoisePlugin, WebRtcPlugin), File.ReadAllText(Path.Combine(directory, ConfigManager.ManagedFileName)));
         }
         finally
@@ -265,7 +265,7 @@ public sealed class ConfigManagerTests
         var directory = CreateManagedDirectory(edited);
         try
         {
-            Assert.False(ConfigManager.SetFiltering(directory, RnNoisePlugin, WebRtcPlugin, enabled: false, new TestLogger()));
+            Assert.False(ConfigManager.SetFiltering(directory, RnNoisePlugin, WebRtcPlugin, enabled: false, null, new TestLogger()));
             Assert.Equal(edited, File.ReadAllText(Path.Combine(directory, ConfigManager.ManagedFileName)));
         }
         finally
@@ -288,6 +288,78 @@ public sealed class ConfigManagerTests
 
             Assert.True(ConfigManager.Uninstall(directory, RnNoisePlugin, WebRtcPlugin, logger));
             Assert.False(File.Exists(managedPath));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private const string MicA = "{0a0a0a0a-0000-4000-8000-00000000000a}";
+    private const string MicB = "{0b0b0b0b-0000-4000-8000-00000000000b}";
+
+    [Fact]
+    public void BuildManagedConfig_SkipsMicrophonesChosenUnfilteredByEndpointGuid()
+    {
+        // Upper case, duplicates, unsorted, and junk that must never reach Equalizer APO's parser.
+        var config = ConfigManager.BuildManagedConfig(
+            RnNoisePlugin, WebRtcPlugin, [MicB.ToUpperInvariant(), MicA, MicA, "\" or true or \"", @"..\x"]);
+
+        Assert.Contains(
+            $"If: (stage == \"capture\") and (tolower(deviceGuid) != \"{MicA}\") and (tolower(deviceGuid) != \"{MicB}\")",
+            config,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("or true", config, StringComparison.Ordinal);
+        Assert.DoesNotContain(@"..\x", config, StringComparison.Ordinal);
+        Assert.Equal(1, Count(config, "If: ("));
+        // No exclusions: byte-for-byte the file 1.2.x wrote, so existing installations stay trusted.
+        Assert.Equal(ConfigManager.BuildManagedConfig(RnNoisePlugin, WebRtcPlugin), ConfigManager.BuildManagedConfig(RnNoisePlugin, WebRtcPlugin, []));
+    }
+
+    [Fact]
+    public void ManagedFileWithExclusions_IsStillOursButAnyEditMakesItTheUsers()
+    {
+        var withExclusions = ConfigManager.BuildManagedConfig(RnNoisePlugin, WebRtcPlugin, [MicA, MicB]);
+        var directory = CreateManagedDirectory(withExclusions);
+        var edited = CreateManagedDirectory(withExclusions.Replace(MicB, MicB.ToUpperInvariant(), StringComparison.Ordinal));
+        var unsorted = CreateManagedDirectory(withExclusions.Replace(MicA, "{0c0c0c0c-0000-4000-8000-00000000000c}", StringComparison.Ordinal));
+        try
+        {
+            Assert.True(ConfigManager.IsManagedInstallation(directory, RnNoisePlugin, WebRtcPlugin));
+            Assert.True(ConfigManager.IsTrustedManagedInstallation(directory, RnNoisePlugin, WebRtcPlugin));
+            Assert.False(ConfigManager.IsManagedInstallation(edited, RnNoisePlugin, WebRtcPlugin));
+            Assert.False(ConfigManager.IsManagedInstallation(unsorted, RnNoisePlugin, WebRtcPlugin));
+
+            Assert.True(ConfigManager.Uninstall(directory, RnNoisePlugin, WebRtcPlugin, new TestLogger()));
+            Assert.False(File.Exists(Path.Combine(directory, ConfigManager.ManagedFileName)));
+            ConfigManager.Uninstall(edited, RnNoisePlugin, WebRtcPlugin, new TestLogger());
+            Assert.True(File.Exists(Path.Combine(edited, ConfigManager.ManagedFileName)));   // the user's now
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+            Directory.Delete(edited, recursive: true);
+            Directory.Delete(unsorted, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SetFiltering_UpdatesWhichMicrophonesAreSkipped()
+    {
+        var directory = CreateManagedDirectory(ConfigManager.BuildManagedConfig(RnNoisePlugin, WebRtcPlugin));
+        var managedPath = Path.Combine(directory, ConfigManager.ManagedFileName);
+        try
+        {
+            var logger = new TestLogger();
+            Assert.True(ConfigManager.SetFiltering(directory, RnNoisePlugin, WebRtcPlugin, enabled: true, [MicA], logger));
+            Assert.Equal(ConfigManager.BuildManagedConfig(RnNoisePlugin, WebRtcPlugin, [MicA]), File.ReadAllText(managedPath));
+            Assert.False(ConfigManager.SetFiltering(directory, RnNoisePlugin, WebRtcPlugin, enabled: true, [MicA], logger));
+
+            // Turned off from the tray, nothing is processed, so the list does not matter.
+            Assert.True(ConfigManager.SetFiltering(directory, RnNoisePlugin, WebRtcPlugin, enabled: false, [MicA], logger));
+            Assert.Equal(ConfigManager.BuildDisabledManagedConfig(), File.ReadAllText(managedPath));
+            Assert.True(ConfigManager.SetFiltering(directory, RnNoisePlugin, WebRtcPlugin, enabled: true, [], logger));
+            Assert.Equal(ConfigManager.BuildManagedConfig(RnNoisePlugin, WebRtcPlugin), File.ReadAllText(managedPath));
         }
         finally
         {

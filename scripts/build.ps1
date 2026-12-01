@@ -12,7 +12,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$appVersion = '1.2.1'
+$appVersion = '1.3.0'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $vendorCache = Join-Path $root 'vendor\cache'
 $vendorSource = Join-Path $root 'vendor\source'

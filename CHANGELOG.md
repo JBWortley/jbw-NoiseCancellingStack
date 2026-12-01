@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.0 (2026-12-01, pre-release)
+
+Verified on a clean Windows 11 machine (Windows Sandbox, `tests\clean-machine`): all 284 checks passed. They cover every 1.2.1 phase, plus:
+- installing with a microphone unticked, which leaves its values byte-for-byte untouched;
+- ticking and unticking it with the tray icon's own code, applied by the watcher;
+- a Device Selector tick followed by a tray untick;
+- Equalizer APO's own Benchmark evaluating the per-device condition;
+- installing over a published 1.2.0 whose uninstall had stopped with "Safe rollback is incomplete".
+
+After every uninstall, the endpoints matched their earlier state exactly.
+
+- Added: choose which microphones are filtered.
+  - **Setup** has a Microphones page listing the connected microphones, all ticked by default.
+  - **The tray icon** has a Microphones menu with the same ticks. It needs no administrator rights: the background watcher applies a change within seconds and restarts Windows Audio once.
+  - **An unticked microphone** gets back exactly its own settings (effects, name, raw capture).
+  - **One that Equalizer APO's Device Selector attached** keeps Equalizer APO, because that attachment is the Device Selector's. Noise suppression skips it by its endpoint ID, using Equalizer APO's `deviceGuid` condition.
+  - **Microphones connected later** are filtered at the next restart.
+  - **The choice is stored** in `HKLM\SOFTWARE\NoiseCancellingStack\UserControl\ExcludedMicrophones`, and the applied list in `AppliedExcludedMicrophones`.
+- Equalizer APO's Device Selector edits the same choice. Unticking a filtered microphone there shows it unticked in setup and the tray. Ticking it there again filters it.
+- Fixed: after a microphone was unticked in Equalizer APO's Device Selector, the next setup left it unfiltered, and only a second setup filtered it. One run now always ends in the chosen state.
+- A silent setup keeps the recorded choice. `/EXCLUDEMICROPHONES={id};{id}` sets it for a deployment.
+- Install, repair and uninstall wait up to two minutes for another operation (such as the watcher applying a tray choice) instead of failing at once.
+- `Microphone status` lists the microphones chosen to stay unfiltered.
+
 ## 1.2.1 (2026-12-01, pre-release)
 
 Verified on a clean Windows 11 machine (Windows Sandbox, `tests\clean-machine`): all 134 checks passed for the staff path, Equalizer APO's Device Selector tick and untick, and three uninstall/reinstall cycles. After the final uninstall, the endpoints matched their state before the reinstall exactly.

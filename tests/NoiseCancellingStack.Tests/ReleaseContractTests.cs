@@ -11,21 +11,21 @@ public sealed class ReleaseContractTests
     [Fact]
     public void Version121_IsConsistentAcrossReleaseInputs()
     {
-        Assert.Equal("1.2.1", ProductConstants.ProductVersion);
+        Assert.Equal("1.3.0", ProductConstants.ProductVersion);
 
         var project = XDocument.Load(Path("src", "NoiseCancellingStack.Manager", "NoiseCancellingStack.Manager.csproj"));
-        Assert.Equal("1.2.1", project.Descendants("Version").Single().Value);
-        Assert.Equal("1.2.1.0", project.Descendants("AssemblyVersion").Single().Value);
-        Assert.Equal("1.2.1.0", project.Descendants("FileVersion").Single().Value);
+        Assert.Equal("1.3.0", project.Descendants("Version").Single().Value);
+        Assert.Equal("1.3.0.0", project.Descendants("AssemblyVersion").Single().Value);
+        Assert.Equal("1.3.0.0", project.Descendants("FileVersion").Single().Value);
 
         var manifest = XDocument.Load(Path("src", "NoiseCancellingStack.Manager", "app.manifest"));
         XNamespace assemblyNamespace = "urn:schemas-microsoft-com:asm.v1";
         Assert.Equal(
-            "1.2.1.0",
+            "1.3.0.0",
             manifest.Descendants(assemblyNamespace + "assemblyIdentity").Single().Attribute("version")?.Value);
 
-        Assert.Contains("#define AppVersion \"1.2.1\"", Read("installer", "NoiseCancellingStack.iss"), StringComparison.Ordinal);
-        Assert.Contains("$appVersion = '1.2.1'", Read("scripts", "build.ps1"), StringComparison.Ordinal);
+        Assert.Contains("#define AppVersion \"1.3.0\"", Read("installer", "NoiseCancellingStack.iss"), StringComparison.Ordinal);
+        Assert.Contains("$appVersion = '1.3.0'", Read("scripts", "build.ps1"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -184,6 +184,42 @@ public sealed class ReleaseContractTests
     }
 
     [Fact]
+    public void MicrophonePickers_InSetupAndTrayShareTheManagersChoice()
+    {
+        var installer = Read("installer", "NoiseCancellingStack.iss");
+        // Setup's page comes after the licence, is skipped when no microphone is connected, and hands
+        // the unticked microphones to the manager; a silent setup keeps the recorded choice.
+        Assert.Contains("CreateInputOptionPage(wpLicense,", installer, StringComparison.Ordinal);
+        Assert.Contains("Trim('install --quiet ' + MicrophoneArgument())", installer, StringComparison.Ordinal);
+        Assert.Contains("'--exclude-microphones=' + List", installer, StringComparison.Ordinal);
+        Assert.Contains("if WizardSilent() or (GetArrayLength(MicrophoneIds) = 0) then", installer, StringComparison.Ordinal);
+        Assert.Contains($"MicExcludedValue = '{ProductConstants.ExcludedMicrophonesValue}'", installer, StringComparison.Ordinal);
+        Assert.Contains($"MicAppliedExcludedValue = '{ProductConstants.AppliedExcludedMicrophonesValue}'", installer, StringComparison.Ordinal);
+        Assert.Contains($"MicCaptureRoot = '{ProductConstants.CaptureRoot}'", installer, StringComparison.Ordinal);
+        Assert.Contains($"MicConnectionNameProperty = '{ProductConstants.ConnectionName}'", installer, StringComparison.Ordinal);
+        Assert.Contains($"MicDeviceNameProperty = '{ProductConstants.DeviceName}'", installer, StringComparison.Ordinal);
+        Assert.Contains($"MicUserControlKey = '{ProductConstants.UserControlKey}'", installer, StringComparison.Ordinal);
+
+        // The tray icon writes the same value under the same key, and reads the applied list.
+        var tray = Read("native", "webrtc-apm-vst2", "tray", "ncs_tray.cpp");
+        Assert.Contains($"kExcludedValue[] = L\"{ProductConstants.ExcludedMicrophonesValue}\"", tray, StringComparison.Ordinal);
+        Assert.Contains($"kAppliedExcludedValue[] = L\"{ProductConstants.AppliedExcludedMicrophonesValue}\"", tray, StringComparison.Ordinal);
+        Assert.Contains("REG_MULTI_SZ", tray, StringComparison.Ordinal);
+        Assert.Contains("L\"Microphones\"", tray, StringComparison.Ordinal);
+        // It lists the machine's endpoints from the registry, as setup and the manager do. Windows'
+        // audio API would show a remote session's redirected devices instead (found in Windows Sandbox).
+        Assert.Contains($"kCaptureRoot[] = L\"{ProductConstants.CaptureRoot.Replace(@"\", @"\\", StringComparison.Ordinal)}\"", tray, StringComparison.Ordinal);
+        Assert.Contains($"kConnectionNameProperty[] = L\"{ProductConstants.ConnectionName}\"", tray, StringComparison.Ordinal);
+        Assert.Contains($"kDeviceNameProperty[] = L\"{ProductConstants.DeviceName}\"", tray, StringComparison.Ordinal);
+        Assert.DoesNotContain("EnumAudioEndpoints", tray, StringComparison.Ordinal);
+
+        // The watcher applies a tray choice under the operation lock, never by waiting on it.
+        var watcher = Read("src", "NoiseCancellingStack.Manager", "RawCaptureWatcher.cs");
+        Assert.Contains("mutex.WaitOne(TimeSpan.Zero)", watcher, StringComparison.Ordinal);
+        Assert.Contains("MicrophoneChoice.IsPending(hklm)", watcher, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Installer_RegistersEchoCancellerApoAsComServer()
     {
         var installer = Read("installer", "NoiseCancellingStack.iss");
@@ -306,9 +342,10 @@ public sealed class ReleaseContractTests
 
         Assert.Contains("NVIDIA Broadcast", Read("docs", "SAFETY.md"), StringComparison.Ordinal);
         var changelog = Read("CHANGELOG.md");
+        var latest = changelog.IndexOf("## 1.3.0", StringComparison.Ordinal);
         var patch = changelog.IndexOf("## 1.2.1", StringComparison.Ordinal);
         var minor = changelog.IndexOf("## 1.2.0", StringComparison.Ordinal);
-        Assert.True(patch >= 0 && patch < minor, "1.2.1 must be the newest changelog section.");
+        Assert.True(latest >= 0 && latest < patch && patch < minor, "1.3.0 must be the newest changelog section, then 1.2.1.");
         Assert.Contains("NVIDIA Broadcast", changelog[patch..minor], StringComparison.Ordinal);
     }
 

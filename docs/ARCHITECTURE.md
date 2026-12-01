@@ -27,13 +27,33 @@ Equalizer APO's own installer always runs `DeviceSelector.exe /i`, which shows a
 
 **After installation, repair follows the Device Selector instead of reporting conflicts:**
 - **A full record whose Equalizer APO attachment was reinstalled** (Equalizer APO present, values changed) is converted to an external record. It keeps the FILTERED name, raw capture and the echo canceller's pair when still ours.
-- **A record whose microphone lost Equalizer APO** is released (ours restored conflict-aware, conflicts only logged), and its endpoint ID is added to `InstallState.ReleasedEndpoints`. Repair skips released microphones. An explicit install (`AttachAll(reattachReleased: true)`), or Equalizer APO reappearing on the microphone, clears the entry.
+- **A record whose microphone lost Equalizer APO** is released: ours are restored conflict-aware, and conflicts are only logged. On a repair, the untick also becomes part of the user's microphone choice (below). Setup instead re-attaches it in the same run, through a second pass over the endpoints whose record it dropped, when the choice still says to filter it.
 
-Endpoints whose device name or display name contains "NVIDIA Broadcast", "RTX Voice" or "Krisp" are skipped. `EndpointRegistry` takes an injectable registry root, so `EndpointScenarioTests` run these flows against a scratch HKCU tree laid out like HKLM. `tests\clean-machine` runs them for real in Windows Sandbox, with Equalizer APO's own installer and Device Selector and a virtual sound card: a fresh install, Device Selector tick and untick, and three uninstall/reinstall cycles compared against the clean baseline.
+**Microphone choice.** `MicrophoneChoice` keeps the list of microphones the user leaves unfiltered.
+- **Where it lives:** the desired list is `UserControl\ExcludedMicrophones` (REG_MULTI_SZ, writable by Users, like `FilteringEnabled`). The list last applied is `AppliedExcludedMicrophones` under the settings key.
+- **Who writes it:** setup's Microphones page passes `--exclude-microphones=<ids>` to `install`, and the tray icon's Microphones menu writes the value directly. Entries are normalized to lower-case braced GUIDs, and anything else is dropped.
+- **Applying it:** `AttachAll` makes every endpoint match the list.
+  - An excluded microphone's record is released and its ID goes into `InstallState.ReleasedEndpoints`. `ReleasedWithEqualizerApo` notes whether Equalizer APO (the Device Selector's) is still on it.
+  - A non-excluded released microphone is attached again.
+  - Equalizer APO appearing on a released microphone that `ReleasedWithEqualizerApo` does not list counts as a Device Selector tick, and removes it from the choice.
+  - The pass ends by recording the applied list.
+- **Noise suppression:** the managed include skips excluded microphones by endpoint ID, in its stage guard: `If: (stage == "capture") and (tolower(deviceGuid) != "{id}")`. This matters for a microphone whose Equalizer APO attachment belongs to the Device Selector.
+  - With no exclusions, the file is byte-for-byte the 1.2.x one.
+  - Ownership checks read the IDs back from the file and rebuild it from them, so any hand edit still makes the file the user's.
+- **Tray changes:** the watcher waits on `UserControl`. When the desired and applied lists differ, it runs an ordinary repair under the operation lock, taken only if free. Install, repair and uninstall wait up to two minutes for that lock.
+- **Uninstall** clears the choice.
+
+Endpoints whose device name or display name contains "NVIDIA Broadcast", "RTX Voice" or "Krisp" are skipped. `EndpointRegistry` takes an injectable registry root, so `EndpointScenarioTests` run these flows against a scratch HKCU tree laid out like HKLM. `tests\clean-machine` runs them for real in Windows Sandbox, with Equalizer APO's own installer and Device Selector and a virtual sound card. It covers:
+- a fresh install;
+- Device Selector ticks and unticks;
+- microphone choices from setup and from the tray icon's own code;
+- Equalizer APO's Benchmark evaluating the per-device condition;
+- an upgrade over a 1.2.0 whose uninstall stopped;
+- repeated uninstall/reinstall cycles compared against the clean baseline.
 
 **Uninstall** restores what still holds the journaled values and preserves anything another program changed. It then removes any MFX value naming the echo canceller's CLSID, archives the journal of preserved endpoints to the backup directory, and completes with exit code 2. Only an unrestorable value of our own (exit code 3) keeps the manager installed.
 
-The tray icon (`NoiseCancellingStack.Tray.exe`, Win32, MIT) runs unelevated per user. It writes `UserControl\FilteringEnabled` and shows `AppliedFilteringEnabled`, both under `HKLM\SOFTWARE\NoiseCancellingStack`, and keeps its sign-in entry under the user's `Run` key. The watcher also waits on the `UserControl` key. When the user's choice differs from the applied state, it does four things:
+The tray icon (`NoiseCancellingStack.Tray.exe`, Win32, MIT) runs unelevated per user. It writes `UserControl\FilteringEnabled` and `UserControl\ExcludedMicrophones` (its Microphones menu lists the active capture endpoints from the same registry keys setup and the manager read; Windows' audio API would show a remote session's redirected devices instead), and shows `AppliedFilteringEnabled` and `AppliedExcludedMicrophones`, all under `HKLM\SOFTWARE\NoiseCancellingStack`, and keeps its sign-in entry under the user's `Run` key. The watcher also waits on the `UserControl` key. When the user's choice differs from the applied state, it does four things:
 
 1. Rewrites the managed include (`NoiseCancellingStack.txt`) as either the filtering variant or a comment-only pass-through variant. Equalizer APO reloads it live, and both variants count as a trusted managed installation.
 2. Swaps the journaled name and raw-capture values between ours and the originals, using only values that still hold one of the two.

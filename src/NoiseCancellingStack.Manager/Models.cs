@@ -21,11 +21,17 @@ public sealed class InstallState
     public string? EqualizerApoConfigPath { get; set; }
     public List<EndpointState> Endpoints { get; set; } = [];
     /// <summary>
-    /// Microphones another tool (normally Equalizer APO's Device Selector) took Equalizer APO off
-    /// after we attached them. Repair leaves them unfiltered; an explicit install, or ticking them in
-    /// the Device Selector again, clears the entry. Absent in journals before 1.2.1.
+    /// Microphones left unfiltered: the ones the user chose in setup or the tray icon, and ones
+    /// unticked in Equalizer APO's Device Selector. None of their values are owned. Absent in
+    /// journals before 1.2.1.
     /// </summary>
     public List<string> ReleasedEndpoints { get; set; } = [];
+    /// <summary>
+    /// The released microphones that still had Equalizer APO attached (by its Device Selector) when
+    /// last seen. Equalizer APO appearing on a released microphone that is not listed here means it
+    /// was ticked in the Device Selector, which counts as choosing to filter it. Absent before 1.3.0.
+    /// </summary>
+    public List<string> ReleasedWithEqualizerApo { get; set; } = [];
 }
 
 public sealed class EndpointState
@@ -171,6 +177,8 @@ public sealed class OperationReport
     public int EchoCancellersAttached { get; set; }
     public int EchoCancellersRemoved { get; set; }
     public int AlreadyAttached { get; set; }
+    /// <summary>Microphones this run stopped filtering (the user's choice or a Device Selector untick).</summary>
+    public int Released { get; set; }
     public int Restored { get; set; }
     public int Skipped { get; set; }
     public int Conflicts { get; set; }

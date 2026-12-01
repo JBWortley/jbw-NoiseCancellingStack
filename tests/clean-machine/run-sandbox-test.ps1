@@ -11,7 +11,11 @@ param(
     [Parameter(Mandatory)][string]$VbCableZip,
     [string]$Installer,
     [string]$VbCableSha256 = 'b950e39f01af1d04ea623c8f6d8eb9b6ea5c477c637295fabf20631c85116bfb',
-    [int]$TimeoutMinutes = 45,
+    # The published 1.2.0 installer (whose uninstall could get stuck), for the upgrade phase. Without
+    # it that phase is skipped and the RESULT line says so.
+    [string]$PreviousInstaller,
+    [string]$PreviousInstallerSha256 = 'fb3fc7cf0686623d678e02f63c57d067023331c00df2730b3c3a7835c4e0e7d3',
+    [int]$TimeoutMinutes = 90,
     [switch]$Visible
 )
 # 'Continue': readiness probes are expected to fail until the sandbox is up, and Windows PowerShell
@@ -40,6 +44,13 @@ if (Test-Path $out) { Rename-Item $out ("out-{0:yyyyMMdd-HHmmss}" -f (Get-Date))
 New-Item -ItemType Directory -Path $out | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'kit\run-test.ps1'), (Join-Path $PSScriptRoot 'kit\guard-test.ps1') $kit
 Copy-Item $Installer (Join-Path $kit 'NoiseCancellingStack-Setup.exe')
+if ($PreviousInstaller) {
+    $previousHash = (Get-FileHash $PreviousInstaller -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($previousHash -ne $PreviousInstallerSha256.ToLowerInvariant()) {
+        throw "Previous installer hash $previousHash does not match the published 1.2.0 installer ($PreviousInstallerSha256)."
+    }
+    Copy-Item $PreviousInstaller (Join-Path $kit 'NoiseCancellingStack-Setup-1.2.0.exe')
+}
 Expand-Archive -LiteralPath $VbCableZip -DestinationPath (Join-Path $kit 'vbcable') -Force
 if (-not (Test-Path (Join-Path $kit 'vbcable\VBCABLE_Setup_x64.exe'))) { throw 'VBCABLE_Setup_x64.exe is not in the VB-CABLE archive.' }
 $installerHash = (Get-FileHash $Installer -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -1,7 +1,7 @@
 ; SPDX-License-Identifier: MIT
 ; The bootstrapper bundles exact, checksum-pinned upstream payloads prepared by scripts/build.ps1.
 #ifndef AppVersion
-  #define AppVersion "1.2.1"
+  #define AppVersion "1.3.0"
 #endif
 
 #define AppName "Noise Cancelling Stack"
@@ -250,8 +250,8 @@ begin
       exit;
     end;
     { Equalizer APO's own installer always opens its Device Selector, even when run silently. Its
-      choices do not matter here: the manager attaches every microphone itself and never processes
-      speakers, so say so before the window appears. Its OK button stays disabled until a tick
+      choices do not matter here: the manager attaches the microphones chosen on setup's page itself
+      and never processes speakers, so say so before the window appears. Its OK button stays disabled until a tick
       changes (DeviceSelector::updateButtons), so on a fresh machine Cancel is the way out; in /i
       mode Cancel still runs its device test and info box and lets its installer finish. Telling
       people to press OK made them tick devices just to enable it. }
@@ -260,7 +260,7 @@ begin
       'its own "Device Selector" window.' + #13#10#13#10 +
       'Do not tick anything there. Click Cancel. Its OK button stays greyed out until something is ' +
       'ticked, and that is expected. Then click OK in the two small windows that follow.' + #13#10#13#10 +
-      'Noise Cancelling Stack filters every microphone automatically afterwards. ' +
+      'Noise Cancelling Stack filters the microphones you chose on its Microphones page afterwards. ' +
       'Leave your speakers and headphones unticked.',
       mbInformation,
       MB_OK,
@@ -296,6 +296,154 @@ begin
   end;
 end;
 
+{ ===== BEGIN microphone page =====
+  Lets the user choose which microphones are filtered. The choice is handed to the manager as
+  --exclude-microphones=<unticked endpoint IDs>, which records it where the tray icon's Microphones
+  menu reads and edits it (UserControl\ExcludedMicrophones). Unticked microphones keep exactly their
+  own settings. A silent setup keeps the recorded choice unless /EXCLUDEMICROPHONES= is given. }
+const
+  { Must match ProductConstants in the manager. }
+  MicCaptureRoot = 'SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture';
+  MicConnectionNameProperty = '{a45c254e-df1c-4efd-8020-67d146a850e0},2';
+  MicDeviceNameProperty = '{b3f8fa53-0004-438e-9003-51a46e139bfc},6';
+  MicUserControlKey = 'SOFTWARE\NoiseCancellingStack\UserControl';
+  MicSettingsKey = 'SOFTWARE\NoiseCancellingStack';
+  MicExcludedValue = 'ExcludedMicrophones';
+  MicAppliedExcludedValue = 'AppliedExcludedMicrophones';
+  MicNoParameter = '?';
+
+var
+  MicrophonePage: TInputOptionWizardPage;
+  { Endpoint IDs (lower case) of the page's rows, in order. }
+  MicrophoneIds: TArrayOfString;
+  { ';'-wrapped, lower-case list of the recorded choice, for Pos matching. }
+  RecordedUnfiltered: String;
+
+{ Must match EndpointPlanner.IsOtherNoiseRemovalMicrophone: the manager leaves these alone. }
+function IsOtherNoiseRemovalMicrophone(const Text: String): Boolean;
+var
+  Lower: String;
+begin
+  Lower := Lowercase(Text);
+  Result := (Pos('nvidia broadcast', Lower) > 0) or (Pos('rtx voice', Lower) > 0) or (Pos('krisp', Lower) > 0);
+end;
+
+{ The recorded choice, or what the last run applied if no choice was recorded yet. }
+function ReadRecordedUnfiltered(): String;
+var
+  Value: String;
+begin
+  if not RegQueryMultiStringValue(HKLM64, MicUserControlKey, MicExcludedValue, Value) then
+    if not RegQueryMultiStringValue(HKLM64, MicSettingsKey, MicAppliedExcludedValue, Value) then
+      Value := '';
+  StringChangeEx(Value, #0, ';', True);
+  Result := ';' + Lowercase(Value) + ';';
+end;
+
+function IsRecordedUnfiltered(const Id: String): Boolean;
+begin
+  Result := Pos(';' + Lowercase(Id) + ';', RecordedUnfiltered) > 0;
+end;
+
+procedure CreateMicrophonePage();
+var
+  Endpoints: TArrayOfString;
+  Index, Row: Integer;
+  State: Cardinal;
+  Connection, Device, Name: String;
+begin
+  RecordedUnfiltered := ReadRecordedUnfiltered();
+  MicrophonePage := CreateInputOptionPage(wpLicense,
+    'Microphones',
+    'Choose which microphones Noise Cancelling Stack filters.',
+    'Ticked microphones get noise suppression (and echo cancellation where supported). Unticked ' +
+    'ones keep exactly their own Windows settings. You can change this at any time from the ' +
+    'Microphones menu of the Noise Cancelling Stack tray icon. Microphones you connect later are ' +
+    'filtered automatically after the next restart.',
+    False, False);
+  SetArrayLength(MicrophoneIds, 0);
+  if not RegGetSubkeyNames(HKLM64, MicCaptureRoot, Endpoints) then
+    exit;
+  for Index := 0 to GetArrayLength(Endpoints) - 1 do
+  begin
+    { Only connected, enabled microphones (DEVICE_STATE_ACTIVE). A recorded choice for others is kept. }
+    if not RegQueryDWordValue(HKLM64, MicCaptureRoot + '\' + Endpoints[Index], 'DeviceState', State) or
+      ((State and $F) <> 1) then
+      continue;
+    if not RegQueryStringValue(HKLM64, MicCaptureRoot + '\' + Endpoints[Index] + '\Properties', MicConnectionNameProperty, Connection) then
+      Connection := 'Microphone';
+    if not RegQueryStringValue(HKLM64, MicCaptureRoot + '\' + Endpoints[Index] + '\Properties', MicDeviceNameProperty, Device) then
+      Device := '';
+    { The manager labels the microphones it filters; the tick says that here. }
+    StringChangeEx(Connection, ' FILTERED', '', True);
+    if IsOtherNoiseRemovalMicrophone(Connection + ' ' + Device) then
+      continue;
+    Name := Connection;
+    if Device <> '' then
+      Name := Name + ' (' + Device + ')';
+    Row := MicrophonePage.Add(Name);
+    SetArrayLength(MicrophoneIds, Row + 1);
+    MicrophoneIds[Row] := Lowercase(Endpoints[Index]);
+    MicrophonePage.Values[Row] := not IsRecordedUnfiltered(Endpoints[Index]);
+  end;
+  Log(Format('Microphone page lists %d microphone(s).', [GetArrayLength(MicrophoneIds)]));
+end;
+
+{ The manager's microphone argument: empty keeps the recorded choice. }
+function MicrophoneArgument(): String;
+var
+  Parameter, List, Recorded, Id: String;
+  Index: Integer;
+  Shown: Boolean;
+begin
+  Result := '';
+  Parameter := ExpandConstant('{param:EXCLUDEMICROPHONES|' + MicNoParameter + '}');
+  if Parameter <> MicNoParameter then
+  begin
+    { For deployments and tests; the manager accepts only braced GUIDs from it. }
+    StringChangeEx(Parameter, ' ', '', True);
+    StringChangeEx(Parameter, '"', '', True);
+    Result := '--exclude-microphones=' + Parameter;
+    Log('Microphones to leave unfiltered, from /EXCLUDEMICROPHONES: ' + Parameter);
+    exit;
+  end;
+  if WizardSilent() or (GetArrayLength(MicrophoneIds) = 0) then
+    exit;
+
+  List := '';
+  for Index := 0 to GetArrayLength(MicrophoneIds) - 1 do
+    if not MicrophonePage.Values[Index] then
+      List := List + MicrophoneIds[Index] + ';';
+  { Keep the choice for microphones not on the page (unplugged or disabled right now). }
+  Recorded := Copy(RecordedUnfiltered, 2, Length(RecordedUnfiltered));
+  while Pos(';', Recorded) > 0 do
+  begin
+    Id := Copy(Recorded, 1, Pos(';', Recorded) - 1);
+    Delete(Recorded, 1, Pos(';', Recorded));
+    if Id = '' then
+      continue;
+    Shown := False;
+    for Index := 0 to GetArrayLength(MicrophoneIds) - 1 do
+      if MicrophoneIds[Index] = Id then
+        Shown := True;
+    if not Shown then
+      List := List + Id + ';';
+  end;
+  Result := '--exclude-microphones=' + List;
+  Log('Microphones to leave unfiltered, from the microphone page: ' + List);
+end;
+
+procedure InitializeWizard();
+begin
+  CreateMicrophonePage();
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (MicrophonePage <> nil) and (PageID = MicrophonePage.ID) and (GetArrayLength(MicrophoneIds) = 0);
+end;
+{ ===== END microphone page ===== }
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
@@ -324,7 +472,7 @@ begin
     WizardForm.StatusLabel.Caption := 'Registering capture endpoints and installing noise suppression...';
     if not Exec(
       ExpandConstant('{app}\{#ManagerExe}'),
-      'install --quiet',
+      Trim('install --quiet ' + MicrophoneArgument()),
       ExpandConstant('{app}'),
       SW_HIDE,
       ewWaitUntilTerminated,

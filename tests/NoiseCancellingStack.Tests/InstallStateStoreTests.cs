@@ -56,7 +56,7 @@ public sealed class InstallStateStoreTests
 
             store.Save(state);
 
-            Assert.Equal("1.2.1", store.Load().ProductVersion);
+            Assert.Equal("1.3.0", store.Load().ProductVersion);
         });
     }
 
@@ -193,9 +193,12 @@ public sealed class InstallStateStoreTests
                 ReleasedEndpoints = ["{16161616-1616-1616-1616-161616161616}", "{16161616-1616-1616-1616-161616161616}"]
             }));
 
-            // Journals before 1.2.1 have no such list.
+            Assert.Throws<InvalidDataException>(() => store.Save(new InstallState { ReleasedWithEqualizerApo = [@"..\x"] }));
+
+            // Journals before 1.2.1 have neither list, and 1.2.1 journals lack the second.
             File.WriteAllText(path, "{\"SchemaVersion\":\"1\",\"Endpoints\":[]}");
             Assert.Empty(store.Load().ReleasedEndpoints);
+            Assert.Empty(store.Load().ReleasedWithEqualizerApo);
         });
     }
 

@@ -82,7 +82,8 @@ public static class FilteringControl
         hklm.DeleteSubKey(ProductConstants.UserControlKey, throwOnMissingSubKey: false);
         using var settings = hklm.OpenSubKey(ProductConstants.SettingsRoot, writable: true);
         settings?.DeleteValue(ProductConstants.AppliedFilteringEnabledValue, throwOnMissingValue: false);
-        logger.Write("Removed the tray icon's filtering switch.");
+        settings?.DeleteValue(ProductConstants.AppliedExcludedMicrophonesValue, throwOnMissingValue: false);
+        logger.Write("Removed the tray icon's filtering switch and microphone choice.");
     }
 
     /// <summary>
@@ -100,7 +101,12 @@ public static class FilteringControl
         if (configDirectory is not null)
         {
             ConfigManager.SetFiltering(
-                configDirectory, ProductConstants.MonoPluginPath, ProductConstants.WebRtcPluginPath, desired, logger);
+                configDirectory,
+                ProductConstants.MonoPluginPath,
+                ProductConstants.WebRtcPluginPath,
+                desired,
+                MicrophoneChoice.ReadApplied(hklm),
+                logger);
         }
         ApplyProperties(hklm, state, desired, logger);
         WriteApplied(hklm, desired);

@@ -6,7 +6,7 @@ namespace NoiseCancellingStack;
 public static class ProductConstants
 {
     public const string ProductName = "Noise Cancelling Stack";
-    public const string ProductVersion = "1.2.1";
+    public const string ProductVersion = "1.3.0";
     public const string StateSchemaVersion = "1";
     public const string EqualizerApoVersion = "1.4.2";
     public const string RnNoiseVersion = "1.10";
@@ -78,6 +78,13 @@ public static class ProductConstants
     public const string UserControlKey = SettingsRoot + @"\UserControl";
     public const string FilteringEnabledValue = "FilteringEnabled";
     public const string AppliedFilteringEnabledValue = "AppliedFilteringEnabled";
+    // The microphones the user chose to leave unfiltered (REG_MULTI_SZ of capture endpoint IDs). The
+    // choice lives under UserControl, where the tray icon may write it; install and repair apply it
+    // and record the list they applied in AppliedExcludedMicrophones under SettingsRoot.
+    public const string ExcludedMicrophonesValue = "ExcludedMicrophones";
+    public const string AppliedExcludedMicrophonesValue = "AppliedExcludedMicrophones";
+    // Held by install, repair and uninstall, and briefly by the watcher when it applies a choice.
+    public const string OperationMutexName = @"Global\NoiseCancellingStack.Manager";
     public const string TrayExecutableName = "NoiseCancellingStack.Tray.exe";
     public static readonly string[] ManagedChildNames =
     [

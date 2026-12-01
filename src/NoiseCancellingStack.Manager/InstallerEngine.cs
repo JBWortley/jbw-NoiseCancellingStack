@@ -16,7 +16,14 @@ public sealed class InstallerEngine
         this.logger = logger;
     }
 
-    public OperationReport InstallOrRepair(bool createMaintenanceTask, bool forceAudioRestart)
+    /// <param name="chosenExclusions">
+    /// The microphones the user chose in setup to leave unfiltered (an empty list filters every
+    /// microphone), or null to keep the recorded choice.
+    /// </param>
+    public OperationReport InstallOrRepair(
+        bool createMaintenanceTask,
+        bool forceAudioRestart,
+        IReadOnlyList<string>? chosenExclusions = null)
     {
         ValidatePlatformAndEqualizerApo();
         var payloads = new PayloadValidator(NativeSelfTestProbe.WebRtcPlugin, NativeSelfTestProbe.EchoCanceller);
@@ -43,10 +50,19 @@ public sealed class InstallerEngine
         SafetyBackup.Create("install-repair", configDirectory, logger);
         FilteringControl.EnsureUserControlKey(logger);
         bool filteringEnabled;
+        IReadOnlyList<string> excludedBefore;
         using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, ProductConstants.RegistryView))
         {
             // Repair keeps whatever the tray icon last applied; the watcher applies any newer choice.
             filteringEnabled = FilteringControl.ReadApplied(hklm);
+            if (chosenExclusions is not null)
+            {
+                MicrophoneChoice.WriteDesired(hklm, chosenExclusions);
+                logger.Write(chosenExclusions.Count == 0
+                    ? "Setup chose every microphone for filtering."
+                    : $"Setup chose {chosenExclusions.Count} microphone(s) to leave unfiltered: {string.Join(", ", chosenExclusions)}");
+            }
+            excludedBefore = MicrophoneChoice.ReadApplied(hklm) ?? [];
         }
 
         var report = new OperationReport
@@ -57,16 +73,35 @@ public sealed class InstallerEngine
                 ProductConstants.WebRtcPluginPath,
                 ProductConstants.BackupDirectory,
                 logger,
-                filteringEnabled)
+                filteringEnabled,
+                excludedBefore)
         };
         state.ConfigInstalled = true;
         state.EqualizerApoConfigPath = configDirectory;
         stateStore.Save(state);
 
-        // An explicit install also re-attaches microphones another tool took Equalizer APO off.
-        var endpointReport = new EndpointRegistry(stateStore, logger).AttachAll(state, reattachReleased: forceAudioRestart);
+        // Setup (an explicit install) makes every microphone match the recorded choice; a repair
+        // also takes a Device Selector untick as the user's choice.
+        var endpointReport = new EndpointRegistry(stateStore, logger).AttachAll(state, explicitChoice: forceAudioRestart);
         Merge(report, endpointReport);
         stateStore.Save(state);
+
+        // The endpoint pass applies the choice (and Device Selector edits to it); the noise
+        // suppression block must skip exactly the microphones it left unfiltered.
+        using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, ProductConstants.RegistryView))
+        {
+            var excludedNow = MicrophoneChoice.ReadApplied(hklm) ?? [];
+            if (!excludedNow.SequenceEqual(excludedBefore, StringComparer.Ordinal))
+            {
+                report.ConfigChanged |= ConfigManager.SetFiltering(
+                    configDirectory,
+                    ProductConstants.MonoPluginPath,
+                    ProductConstants.WebRtcPluginPath,
+                    filteringEnabled,
+                    excludedNow,
+                    logger);
+            }
+        }
 
         if (createMaintenanceTask)
         {
@@ -151,6 +186,10 @@ public sealed class InstallerEngine
                 logger);
         }
         state.ConfigInstalled = false;
+        // The microphone choice goes with the installation (its registry values are removed below),
+        // so a later installation starts from every microphone filtered.
+        state.ReleasedEndpoints.Clear();
+        state.ReleasedWithEqualizerApo.Clear();
         if (state.Endpoints.Count > 0)
         {
             // Records for endpoints another program took over: keep them with the backups for
@@ -204,7 +243,7 @@ public sealed class InstallerEngine
     public IReadOnlyList<EndpointSummary> Status() => new EndpointRegistry(stateStore, logger).List();
 
     internal static bool ShouldRestartAudio(bool forceAudioRestart, OperationReport report) =>
-        forceAudioRestart || report.ConfigChanged || report.Attached > 0
+        forceAudioRestart || report.ConfigChanged || report.Attached > 0 || report.Released > 0
         || report.EchoCancellersAttached > 0 || report.EchoCancellersRemoved > 0;
 
     private void ValidatePlatformAndEqualizerApo()
@@ -268,6 +307,7 @@ public sealed class InstallerEngine
         target.EchoCancellersAttached += source.EchoCancellersAttached;
         target.EchoCancellersRemoved += source.EchoCancellersRemoved;
         target.AlreadyAttached += source.AlreadyAttached;
+        target.Released += source.Released;
         target.Restored += source.Restored;
         target.Skipped += source.Skipped;
         target.Conflicts += source.Conflicts;

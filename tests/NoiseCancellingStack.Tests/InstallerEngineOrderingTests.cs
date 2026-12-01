@@ -52,7 +52,7 @@ public sealed class InstallerEngineOrderingTests
         var source = string.Concat(File.ReadAllText(sourcePath).Where(character => !char.IsWhiteSpace(character)));
 
         Assert.Contains(
-            "\"install\"=>Report(engine.InstallOrRepair(createMaintenanceTask:true,forceAudioRestart:true),logger)",
+            "\"install\"=>Report(engine.InstallOrRepair(createMaintenanceTask:true,forceAudioRestart:true,chosenExclusions:ReadChosenExclusions(args)),logger)",
             source,
             StringComparison.Ordinal);
         Assert.Contains(

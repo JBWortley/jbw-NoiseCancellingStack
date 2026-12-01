@@ -29,13 +29,32 @@ public sealed class EndpointScenarioTests : IDisposable
     private EndpointRegistry Manager(InstallStateStore store) =>
         new(store, new NullLogger(), new EchoCancellerContext(26100, Registered: true), registry.Open);
 
-    private (InstallState State, OperationReport Report) Attach(bool reattachReleased = false)
+    private (InstallState State, OperationReport Report) Attach(bool explicitChoice = false)
     {
         var store = Store();
         var state = store.Load();
-        var report = Manager(store).AttachAll(state, reattachReleased);
+        var report = Manager(store).AttachAll(state, explicitChoice);
         store.Save(state);
         return (store.Load(), report);
+    }
+
+    // What the tray icon's Microphones menu (or setup's microphone page) records.
+    private void ChooseUnfiltered(params string[] microphones)
+    {
+        using var root = registry.Open();
+        MicrophoneChoice.WriteDesired(root, microphones);
+    }
+
+    private IReadOnlyList<string>? Desired()
+    {
+        using var root = registry.Open();
+        return MicrophoneChoice.ReadDesired(root);
+    }
+
+    private bool ChoicePending()
+    {
+        using var root = registry.Open();
+        return MicrophoneChoice.IsPending(root);
     }
 
     [Fact]
@@ -132,11 +151,202 @@ public sealed class EndpointScenarioTests : IDisposable
         var (afterRepair, _) = Attach();
         Assert.Empty(afterRepair.Endpoints);   // repair does not fight the Device Selector
         Assert.Null(registry.Fx(mic, ProductConstants.Sfx));
+        // The untick is the user's choice now, shown unticked in the tray icon and setup.
+        Assert.Equal([mic], Desired());
+        Assert.False(ChoicePending());
 
-        var (afterInstall, _) = Attach(reattachReleased: true);
-        Assert.Single(afterInstall.Endpoints);   // an explicit install filters it again
-        Assert.Empty(afterInstall.ReleasedEndpoints);
+        // Ticking it in the tray icon filters it again.
+        ChooseUnfiltered();
+        Assert.True(ChoicePending());
+        var (afterTick, _) = Attach();
+        Assert.Single(afterTick.Endpoints);
+        Assert.Empty(afterTick.ReleasedEndpoints);
         Assert.Equal(ProductConstants.EqualizerApoPreMixClsid, registry.Fx(mic, ProductConstants.Sfx));
+        Assert.Equal("Microphone FILTERED", registry.Name(mic));
+    }
+
+    [Fact]
+    public void UntickedThenSetupRunWithItTicked_IsFilteredInOneRun()
+    {
+        // The 1.2.1 bug: after an untick, the next setup left the microphone unfiltered and only a
+        // second setup filtered it. Setup's page now records the choice and one run applies it.
+        var mic = registry.AddMicrophone();
+        Attach();
+        registry.DeleteFx(mic, ProductConstants.Sfx);
+        registry.DeleteFx(mic, ProductConstants.SfxModes);
+        registry.DeleteFx(mic, ProductConstants.Mfx);
+        registry.DeleteChild(mic);
+
+        ChooseUnfiltered();
+        var (state, report) = Attach(explicitChoice: true);
+
+        var record = Assert.Single(state.Endpoints);
+        Assert.False(record.EchoCancellerOnly);
+        Assert.Empty(state.ReleasedEndpoints);
+        Assert.Equal(ProductConstants.EqualizerApoPreMixClsid, registry.Fx(mic, ProductConstants.Sfx));
+        Assert.Equal(ProductConstants.EchoCancellerClsid, registry.Fx(mic, ProductConstants.Mfx));
+        Assert.Equal("Microphone FILTERED", registry.Name(mic));
+        Assert.Equal(RawOff, registry.Raw(mic));
+        Assert.Equal(0, report.Conflicts);
+        Assert.Empty(Desired()!);
+    }
+
+    [Fact]
+    public void SilentSetupAfterEqualizerApoWasTakenOff_FiltersAChosenMicrophoneAgain()
+    {
+        // Also what a 1.2.0 uninstall that stopped half way leaves behind: Equalizer APO's values put
+        // back, the record kept. Setup, silent or not, ends with every chosen microphone filtered.
+        var mic = registry.AddMicrophone();
+        Attach();
+        registry.DeleteFx(mic, ProductConstants.Sfx);
+        registry.DeleteFx(mic, ProductConstants.SfxModes);
+        registry.DeleteChild(mic);
+
+        var (state, _) = Attach(explicitChoice: true);
+
+        Assert.False(Assert.Single(state.Endpoints).EchoCancellerOnly);
+        Assert.Equal(ProductConstants.EqualizerApoPreMixClsid, registry.Fx(mic, ProductConstants.Sfx));
+        Assert.Equal("Microphone FILTERED", registry.Name(mic));
+        Assert.Empty(Desired()!);
+    }
+
+    [Fact]
+    public void MicrophoneChosenUnfiltered_GetsExactlyItsOwnSettingsBack()
+    {
+        var mic = registry.AddMicrophone();
+        var other = registry.AddMicrophone();
+        Attach();
+
+        ChooseUnfiltered(mic);
+        var (state, report) = Attach();
+
+        var record = Assert.Single(state.Endpoints);
+        Assert.Equal(other, record.EndpointId);
+        Assert.Equal([mic], state.ReleasedEndpoints);
+        Assert.Empty(state.ReleasedWithEqualizerApo);
+        Assert.Null(registry.Fx(mic, ProductConstants.Sfx));
+        Assert.Null(registry.Fx(mic, ProductConstants.Mfx));
+        Assert.Null(registry.FxModes(mic));
+        Assert.False(registry.HasChild(mic));
+        Assert.Equal("Microphone", registry.Name(mic));
+        Assert.Equal(RawOn, registry.Raw(mic));
+        Assert.Equal("Microphone FILTERED", registry.Name(other));
+        Assert.Equal(1, report.Released);
+        Assert.Equal(0, report.Conflicts);
+        Assert.False(ChoicePending());
+
+        var (_, repair) = Attach();
+        Assert.Equal(0, repair.Attached + repair.Released + repair.Conflicts + repair.Skipped);
+        Assert.Null(registry.Fx(mic, ProductConstants.Sfx));
+    }
+
+    [Fact]
+    public void NewMicrophoneChosenUnfiltered_IsNeverTouched()
+    {
+        var mic = registry.AddMicrophone();
+        ChooseUnfiltered(mic);
+
+        var (state, report) = Attach(explicitChoice: true);
+
+        Assert.Empty(state.Endpoints);
+        Assert.Equal(0, registry.FxValueCount(mic));
+        Assert.False(registry.HasChild(mic));
+        Assert.Equal("Microphone", registry.Name(mic));
+        Assert.Equal(RawOn, registry.Raw(mic));
+        Assert.Equal(0, report.Attached + report.Released);
+    }
+
+    [Fact]
+    public void DeviceSelectorMicrophoneChosenUnfiltered_KeepsEqualizerApoAndIsNotTakenBack()
+    {
+        var mic = registry.AddMicrophone();
+        registry.AttachByDeviceSelector(mic);
+        Attach();
+
+        ChooseUnfiltered(mic);
+        var (state, _) = Attach();
+
+        Assert.Empty(state.Endpoints);
+        Assert.Equal([mic], state.ReleasedWithEqualizerApo);
+        // Equalizer APO's attachment is the Device Selector's; the noise-suppression block skips
+        // this microphone by its endpoint ID instead (ConfigManager).
+        Assert.Equal(ProductConstants.EqualizerApoPreMixClsid, registry.Fx(mic, ProductConstants.Sfx));
+        Assert.Null(registry.Fx(mic, ProductConstants.Mfx));
+        Assert.Equal("Microphone", registry.Name(mic));
+        Assert.Equal(RawOn, registry.Raw(mic));
+
+        // Equalizer APO still being there is not a new tick: repairs leave it unfiltered.
+        var (afterRepair, _) = Attach();
+        Assert.Empty(afterRepair.Endpoints);
+        Assert.Equal([mic], Desired());
+        Assert.Equal("Microphone", registry.Name(mic));
+    }
+
+    [Fact]
+    public void DeviceSelectorTickOnAMicrophoneLeftUnfiltered_FiltersItAndUpdatesTheChoice()
+    {
+        var mic = registry.AddMicrophone();
+        Attach();
+        ChooseUnfiltered(mic);
+        Attach();
+        Assert.Null(registry.Fx(mic, ProductConstants.Sfx));
+
+        registry.AttachByDeviceSelector(mic);
+        var (state, _) = Attach();
+
+        Assert.True(Assert.Single(state.Endpoints).EchoCancellerOnly);
+        Assert.Empty(state.ReleasedEndpoints);
+        Assert.Empty(Desired()!);
+        Assert.Equal("Microphone FILTERED", registry.Name(mic));
+        Assert.False(ChoicePending());
+    }
+
+    [Fact]
+    public void SetupChoiceWinsOverADeviceSelectorTickMadeBeforeIt()
+    {
+        // Equalizer APO's installer opens its Device Selector after setup's microphone page.
+        var mic = registry.AddMicrophone();
+        registry.AttachByDeviceSelector(mic);
+        ChooseUnfiltered(mic);
+
+        var (state, _) = Attach(explicitChoice: true);
+        var (afterRepair, _) = Attach();
+
+        Assert.Empty(state.Endpoints);
+        Assert.Empty(afterRepair.Endpoints);
+        Assert.Equal([mic], Desired());
+        Assert.Equal("Microphone", registry.Name(mic));
+    }
+
+    [Fact]
+    public void UpgradeWithoutARecordedChoice_KeepsWhatWasUnfilteredAndRecordsIt()
+    {
+        var mic = registry.AddMicrophone();
+        var store = Store();
+        store.Save(new InstallState { ReleasedEndpoints = [mic] });   // a 1.2.1 untick
+
+        var (state, _) = Attach();
+
+        Assert.Empty(state.Endpoints);
+        Assert.Null(registry.Fx(mic, ProductConstants.Sfx));
+        using var root = registry.Open();
+        Assert.Equal([mic], MicrophoneChoice.ReadApplied(root));
+    }
+
+    [Fact]
+    public void DamagedOrHostileChoiceEntries_NeverStopFiltering()
+    {
+        var mic = registry.AddMicrophone();
+        using (var root = registry.Open())
+        using (var control = root.CreateSubKey(ProductConstants.UserControlKey)!)
+        {
+            control.SetValue(ProductConstants.ExcludedMicrophonesValue, new[] { @"..\..\x", "not a guid", "{zzzzzzzz-0000-0000-0000-000000000000}" }, RegistryValueKind.MultiString);
+        }
+
+        var (state, _) = Attach();
+
+        Assert.Single(state.Endpoints);
+        Assert.Equal("Microphone FILTERED", registry.Name(mic));
     }
 
     [Fact]
@@ -316,6 +526,18 @@ public sealed class EndpointScenarioTests : IDisposable
 
         public void DeleteChild(string id) =>
             Registry.CurrentUser.DeleteSubKeyTree($@"{root}\{ProductConstants.ChildApoRoot}\{id}", throwOnMissingSubKey: false);
+
+        public bool HasChild(string id)
+        {
+            using var child = Registry.CurrentUser.OpenSubKey($@"{root}\{ProductConstants.ChildApoRoot}\{id}");
+            return child is not null;
+        }
+
+        public int FxValueCount(string id)
+        {
+            using var fx = Key(id, "FxProperties");
+            return fx.ValueCount;
+        }
 
         public string? Name(string id)
         {

@@ -5,7 +5,10 @@ This file records the deliberate steps for making the repository public. It is n
 ## Every release (release gate)
 
 - [ ] `scripts\build.ps1` passes: native tests, managed tests, installer build.
-- [ ] Run `tests\clean-machine\run-sandbox-test.ps1 -VbCableZip <pack> -Visible` against that installer and get `RESULT: ALL … CHECKS PASSED`. Setup as SYSTEM must refuse cleanly. Then a fresh install with the Device Selector ticking a mic and a speaker, repairs, three uninstalls and three reinstalls, and a Device Selector untick, with endpoints compared against the clean baseline. Unit tests cannot replace this run. 1.2.0 shipped without it.
+- [ ] Run `tests\clean-machine\run-sandbox-test.ps1 -VbCableZip <pack> -PreviousInstaller <1.2.0 setup> -Visible` against that installer and get `RESULT: ALL … CHECKS PASSED` with no phase skipped.
+  - It covers: setup as SYSTEM refusing cleanly; a fresh install with the Device Selector ticking a mic and a speaker; repairs; several uninstall and reinstall cycles; Device Selector ticks and unticks.
+  - It also covers the microphone choice from setup and the tray, Equalizer APO's own Benchmark parsing the per-device condition, and an upgrade over a stuck 1.2.0.
+  - Endpoints are compared against the clean baseline. Unit tests cannot replace this run; 1.2.0 shipped without it.
 - [ ] Commit the final docs, then run `scripts\build.ps1 -SourceBundleOnly`. This regenerates the source archives and `SHA256SUMS.txt` from the committed tree and keeps the installer that passed, byte for byte.
 - [ ] Tag the commit, publish the assets, verify GitHub's digests against `SHA256SUMS.txt`, and confirm CI passes on the commit and the tag.
 

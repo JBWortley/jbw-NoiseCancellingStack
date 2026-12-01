@@ -20,7 +20,8 @@ public static partial class ConfigManager
         string webRtcPluginPath,
         string backupDirectory,
         IOperationLogger logger,
-        bool filteringEnabled = true)
+        bool filteringEnabled = true,
+        IEnumerable<string>? excludedMicrophones = null)
     {
         ValidatePath(rnNoisePluginPath);
         ValidatePath(webRtcPluginPath);
@@ -39,7 +40,7 @@ public static partial class ConfigManager
         var includeBlock = $"{BeginMarker}{Environment.NewLine}Include: {ManagedFileName}{Environment.NewLine}{EndMarker}";
         var updated = AppendBlock(updatedBase, includeBlock);
         var managed = filteringEnabled
-            ? BuildManagedConfig(rnNoisePluginPath, webRtcPluginPath)
+            ? BuildManagedConfig(rnNoisePluginPath, webRtcPluginPath, excludedMicrophones)
             : BuildDisabledManagedConfig();
 
         if (File.Exists(mainPath))
@@ -76,20 +77,30 @@ public static partial class ConfigManager
         return HasManagedInclude(mainPath) && IsOwnedManagedFile(File.ReadAllText(managedPath), rnNoisePluginPath, webRtcPluginPath);
     }
 
-    // The managed file is ours when it holds either the filtering or the turned-off variant.
+    // The managed file is ours when it holds the turned-off variant or the filtering variant for some
+    // list of excluded microphones: the list is read back from the file and the file rebuilt from it,
+    // so any other edit, however small, makes it the user's.
     private static bool IsOwnedManagedFile(string actual, string rnNoisePluginPath, string webRtcPluginPath) =>
-        string.Equals(actual, BuildManagedConfig(rnNoisePluginPath, webRtcPluginPath), StringComparison.Ordinal)
+        string.Equals(actual, BuildManagedConfig(rnNoisePluginPath, webRtcPluginPath, ExcludedIdsIn(actual)), StringComparison.Ordinal)
         || string.Equals(actual, BuildDisabledManagedConfig(), StringComparison.Ordinal);
 
+    private static IEnumerable<string> ExcludedIdsIn(string managed) =>
+        ExcludedIdRegex().Matches(managed).Select(match => match.Groups[1].Value);
+
+    [GeneratedRegex("tolower\\(deviceGuid\\) != \"(\\{[0-9a-f-]{36}\\})\"", RegexOptions.CultureInvariant)]
+    private static partial Regex ExcludedIdRegex();
+
     /// <summary>
-    /// Switches noise suppression on or off by rewriting only the managed include file, which
-    /// Equalizer APO reloads live. Refuses (returns false) if that file was modified by hand.
+    /// Switches noise suppression on or off, and updates which microphones it skips, by rewriting
+    /// only the managed include file, which Equalizer APO reloads live. Refuses (returns false) if
+    /// that file was modified by hand.
     /// </summary>
     public static bool SetFiltering(
         string configDirectory,
         string rnNoisePluginPath,
         string webRtcPluginPath,
         bool enabled,
+        IEnumerable<string>? excludedMicrophones,
         IOperationLogger logger)
     {
         if (!IsManagedInstallation(configDirectory, rnNoisePluginPath, webRtcPluginPath))
@@ -98,13 +109,19 @@ public static partial class ConfigManager
             return false;
         }
         var managedPath = Path.Combine(configDirectory, ManagedFileName);
-        var desired = enabled ? BuildManagedConfig(rnNoisePluginPath, webRtcPluginPath) : BuildDisabledManagedConfig();
-        if (string.Equals(File.ReadAllText(managedPath), desired, StringComparison.Ordinal))
+        var desired = enabled
+            ? BuildManagedConfig(rnNoisePluginPath, webRtcPluginPath, excludedMicrophones)
+            : BuildDisabledManagedConfig();
+        var current = File.ReadAllText(managedPath);
+        if (string.Equals(current, desired, StringComparison.Ordinal))
         {
             return false;
         }
         AtomicWrite(managedPath, desired);
-        logger.Write(enabled ? "Turned noise suppression on." : "Turned noise suppression off (audio passes through).");
+        var wasEnabled = !string.Equals(current, BuildDisabledManagedConfig(), StringComparison.Ordinal);
+        logger.Write(enabled == wasEnabled
+            ? "Updated which microphones noise suppression skips."
+            : enabled ? "Turned noise suppression on." : "Turned noise suppression off (audio passes through).");
         return true;
     }
 
@@ -174,20 +191,34 @@ public static partial class ConfigManager
         return changed;
     }
 
-    public static string BuildManagedConfig(string rnNoisePluginPath, string webRtcPluginPath)
+    /// <param name="excludedMicrophones">
+    /// Capture endpoint IDs the user chose to leave unfiltered. A microphone we attached is released
+    /// instead, but Equalizer APO stays on one its Device Selector attached, so the stage guard skips
+    /// these by Equalizer APO's <c>deviceGuid</c> constant (the endpoint ID, compared lower-case).
+    /// </param>
+    public static string BuildManagedConfig(
+        string rnNoisePluginPath,
+        string webRtcPluginPath,
+        IEnumerable<string>? excludedMicrophones = null)
     {
         ValidatePath(rnNoisePluginPath);
         ValidatePath(webRtcPluginPath);
         var encodedRnNoisePath = EncodePath(rnNoisePluginPath);
         var encodedWebRtcPath = EncodePath(webRtcPluginPath);
+        // Normalized IDs are lower-case braced GUIDs only, so nothing else can reach the expression.
+        var excluded = MicrophoneChoice.Normalize(excludedMicrophones ?? []);
+        var guard = excluded.Count == 0
+            ? "If: stage == \"capture\""
+            : "If: (stage == \"capture\")" + string.Concat(excluded.Select(id => $" and (tolower(deviceGuid) != \"{id}\")"));
         // The stage guard prevents speaker processing. The mutually exclusive rate guards ensure
         // each pinned processor only receives the sample rate it supports.
         return string.Join(Environment.NewLine,
         [
             "# Managed by Noise Cancelling Stack. Changes may be replaced during repair.",
             "# RNNoise handles 48000 Hz and WebRTC APM handles 16000 Hz; other rates pass through unchanged.",
+            .. excluded.Count == 0 ? Array.Empty<string>() : [$"# {excluded.Count} microphone(s) chosen to stay unfiltered are skipped by endpoint ID."],
             "Device: all",
-            "If: stage == \"capture\"",
+            guard,
             "    If: sampleRate == 48000",
             "        Channel: all",
             $"        VSTPlugin: Library {encodedRnNoisePath}",

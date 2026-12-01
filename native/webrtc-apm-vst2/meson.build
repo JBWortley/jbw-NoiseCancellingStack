@@ -2,7 +2,7 @@
 project(
   'noise-cancelling-stack-webrtc-apm-vst2',
   'cpp',
-  version: '1.2.1',
+  version: '1.3.0',
   default_options: ['cpp_std=c++20', 'warning_level=3', 'werror=false', 'b_vscrt=mt'],
 )
 

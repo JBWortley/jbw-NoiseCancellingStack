@@ -66,6 +66,12 @@ public sealed class InstallStateStore
         return destination;
     }
 
+    private static bool IsValidEndpointList(List<string>? ids) =>
+        ids is not null
+        && ids.Count <= 4096
+        && ids.All(id => Guid.TryParseExact(id, "B", out _))
+        && ids.Distinct(StringComparer.OrdinalIgnoreCase).Count() == ids.Count;
+
     private static void Validate(InstallState state)
     {
         if (state.Endpoints is null)
@@ -76,10 +82,7 @@ public sealed class InstallStateStore
         {
             throw new InvalidDataException("The state contains an unreasonable number of endpoints.");
         }
-        if (state.ReleasedEndpoints is null
-            || state.ReleasedEndpoints.Count > 4096
-            || state.ReleasedEndpoints.Any(id => !Guid.TryParseExact(id, "B", out _))
-            || state.ReleasedEndpoints.Distinct(StringComparer.OrdinalIgnoreCase).Count() != state.ReleasedEndpoints.Count)
+        if (!IsValidEndpointList(state.ReleasedEndpoints) || !IsValidEndpointList(state.ReleasedWithEqualizerApo))
         {
             throw new InvalidDataException("The state's released-endpoint list is invalid.");
         }

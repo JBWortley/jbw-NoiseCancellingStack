@@ -96,13 +96,18 @@ Delete that value (or set it to `0`) to turn it back on.
 
 ## Tray icon
 
-A microphone icon in the notification area gives each user three controls:
+A microphone icon in the notification area gives each user four controls:
 
 - **Filter microphones**: turns noise suppression and echo cancellation on or off for every microphone. Off means stock Windows behaviour: audio passes through unprocessed, the ` FILTERED` names come off, and raw capture is advertised again. Windows Audio restarts once (a short dropout) so the echo canceller picks up the change. The choice applies to the whole PC and survives reboots, with or without the icon running.
+- **Microphones**: one tick per connected microphone. Ticked microphones are filtered.
+  - Untick one to leave it exactly as Windows set it up: its effects, its name and its raw capture go back to their own values.
+  - Tick it again to filter it.
+  - A change takes a few seconds and restarts Windows Audio once. While it is applied, the entry reads *(applying...)*.
+  - Microphones of NVIDIA Broadcast, RTX Voice and Krisp are shown greyed out, because they are always left alone.
 - **Start with Windows**: starts the icon when you sign in (on by default).
 - **Close**: removes the icon. Filtering keeps its current state; reopen the icon from the Start menu (**Noise Cancelling Stack tray icon**).
 
-The icon is green while filtering is on, grey while it is off, amber while a change is being applied, and red if the stack is not installed. It runs unelevated: it only writes a single on/off value that setup lets standard users change, and the SYSTEM watcher applies it.
+The icon is green while filtering is on, grey while it is off, amber while a change is being applied, and red if the stack is not installed. It runs unelevated. It only writes two values that setup lets standard users change, the on/off switch and the list of microphones left unfiltered, and the SYSTEM watcher applies them.
 
 ## Is it always running?
 
@@ -145,11 +150,13 @@ Use one or the other. If you keep both installed, either turn off **Filter micro
 
 ## Install
 
-1. Download the complete v1.2.1 release set from [GitHub Releases](https://github.com/JBWortley/jbw-NoiseCancellingStack/releases), keeping the installer and checksum manifest together.
-2. Verify `NoiseCancellingStack-Setup-1.2.1.exe` against `SHA256SUMS.txt` obtained through a trusted channel.
+1. Download the complete v1.3.0 release set from [GitHub Releases](https://github.com/JBWortley/jbw-NoiseCancellingStack/releases), keeping the installer and checksum manifest together.
+2. Verify `NoiseCancellingStack-Setup-1.3.0.exe` against `SHA256SUMS.txt` obtained through a trusted channel.
 3. End active calls and recordings; setup briefly restarts Windows Audio when required.
-4. Run the installer and approve the administrator prompt.
+4. Run the installer and approve the administrator prompt. On the **Microphones** page, untick any microphone you want left alone; all are ticked by default.
 5. Open **Microphone status** and confirm the intended endpoint reports `RNNOISE`, `WEBRTC`, or `PASSTHROUGH` for its current rate.
+
+To install over an earlier version, run the new installer; there is no need to uninstall first. This also works when an earlier uninstall stopped with "Safe rollback is incomplete".
 
 The installer is currently unsigned, so Windows SmartScreen may display **Unknown publisher**. Do not bypass that warning unless the SHA-256 hash matches the release manifest you obtained through a trusted channel.
 
@@ -159,15 +166,18 @@ The package is fully offline. If Equalizer APO is absent, setup installs the bun
 
 **Equalizer APO's Device Selector.** When setup installs Equalizer APO, Equalizer APO's own installer opens its **Device Selector** window, and it always does, even for a silent install. Don't tick anything there:
 - Click **Cancel**. Its **OK** button stays greyed out until something is ticked, which is expected. Then click **OK** in the two small windows that follow (a device test and an info box). Equalizer APO still finishes installing.
-- Noise Cancelling Stack attaches to every microphone itself afterwards, including any you tick.
+- Noise Cancelling Stack attaches to the microphones you chose on its **Microphones** page itself afterwards. Microphones you left unticked on that page are not filtered, even if you tick them in the Device Selector.
 - Leave speakers and headphones unticked. Equalizer APO attaches to whatever you tick there, but Noise Cancelling Stack's configuration only processes microphones, and setup removes Equalizer APO's demo settings (a −6 dB preamp and a bass boost) that would otherwise change every device it is attached to.
 - To take Equalizer APO off a speaker you ticked, reopen **Device Selector** from the Start menu (Equalizer APO folder) and untick it.
 
-Setup filters every microphone. Afterwards, Equalizer APO's Device Selector works as a per-microphone switch:
-- **Unticking a microphone there** takes Equalizer APO off it. Noise Cancelling Stack respects that: it removes its own changes from that microphone and leaves it unfiltered on later repairs.
-- **Ticking it again,** or running the installer again, filters it again.
+**Choosing microphones.** Setup's **Microphones** page and the tray icon's **Microphones** menu show the same choice, and either can change it at any time.
+- Microphones connected later are filtered automatically after the next restart.
+- A silent setup keeps the current choice. For a deployment, `/EXCLUDEMICROPHONES={endpoint-id};{endpoint-id}` sets it. `Microphone status` lists each microphone's endpoint ID.
+- A microphone left unfiltered gets back exactly its own settings. The exception is one that Equalizer APO's Device Selector attached: Equalizer APO stays on it, because that attachment is the Device Selector's, but noise suppression skips it by its endpoint ID.
 
-The tray icon turns filtering off for every microphone at once.
+Equalizer APO's Device Selector edits the same choice:
+- **Unticking a microphone there** takes Equalizer APO off it. Noise Cancelling Stack respects that: it removes its own changes from that microphone, and the microphone shows unticked in the tray icon.
+- **Ticking it again** in the Device Selector, in the tray icon or in setup filters it again.
 
 Setup also:
 - turns off the automatic update check that Equalizer APO's installer enables, when setup installed Equalizer APO itself. If you update Equalizer APO anyway, later 1.4 releases keep working; a 1.5 or later release is refused until this project supports it;

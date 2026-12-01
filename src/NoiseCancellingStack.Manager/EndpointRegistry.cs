@@ -34,156 +34,239 @@ public sealed class EndpointRegistry
         return capture.GetSubKeyNames().Select(id => ReadSummary(capture, id)).ToList();
     }
 
-    /// <param name="reattachReleased">
-    /// True for an explicit install: microphones released because another tool (normally Equalizer
-    /// APO's Device Selector) took Equalizer APO off them are attached again. Repair respects them.
+    /// <summary>
+    /// Brings every capture endpoint in line with the user's choice of microphones
+    /// (<see cref="MicrophoneChoice"/>): chosen ones are filtered, the rest are left exactly as they
+    /// were. Records the choice it applied, and mirrors Device Selector ticks and unticks into it.
+    /// </summary>
+    /// <param name="explicitChoice">
+    /// True for setup (the install operation): the recorded choice, which setup's microphone page may
+    /// just have set, wins over a Device Selector change made before it, so a chosen microphone that
+    /// lost Equalizer APO is filtered again. On a repair such a change updates the choice instead.
     /// </param>
-    public OperationReport AttachAll(InstallState state, bool reattachReleased = false)
+    public OperationReport AttachAll(InstallState state, bool explicitChoice = false)
     {
         var report = new OperationReport();
         RecoverPending(state, report);
-        if (reattachReleased && state.ReleasedEndpoints.Count > 0)
-        {
-            state.ReleasedEndpoints.Clear();
-            stateStore.Save(state);
-        }
 
         using var hklm = openRoot();
         using var capture = hklm.OpenSubKey(ProductConstants.CaptureRoot, writable: false)
             ?? throw new InvalidOperationException("Windows capture endpoint registry is missing.");
 
-        foreach (var endpointId in capture.GetSubKeyNames())
+        // Without a recorded choice (installations before 1.3.0) the microphones left unfiltered so
+        // far are the choice, so an upgrade changes nothing about which microphones are filtered.
+        var recorded = MicrophoneChoice.ReadDesired(hklm);
+        var excluded = new HashSet<string>(
+            recorded ?? MicrophoneChoice.Normalize(state.ReleasedEndpoints),
+            StringComparer.OrdinalIgnoreCase);
+        // Recorded from now on, so the tray icon and setup show the microphones as they are.
+        var choiceEdited = recorded is null;
+
+        // A microphone whose record this pass has to drop is evaluated again at once, so one run
+        // always ends in the chosen state (before 1.3.0 an untick needed a second install).
+        var round = capture.GetSubKeyNames();
+        for (var pass = 0; pass < 2 && round.Length > 0; pass++)
         {
-            var existingState = state.Endpoints.FirstOrDefault(
-                item => string.Equals(item.EndpointId, endpointId, StringComparison.OrdinalIgnoreCase));
-
-            try
+            var again = new List<string>();
+            foreach (var endpointId in round)
             {
-                using var endpoint = capture.OpenSubKey(endpointId, writable: false)
-                    ?? throw new InvalidOperationException("Endpoint disappeared during enumeration.");
-                using var properties = endpoint.OpenSubKey("Properties", writable: false)
-                    ?? throw new InvalidOperationException("Endpoint Properties key is missing.");
-                using var fxRead = endpoint.OpenSubKey("FxProperties", writable: false);
-                var displayName = ReadDisplayName(properties);
-                var sampleRate = ReadSampleRate(properties);
-
-                if (existingState is not null)
-                {
-                    if (!HasEqualizerApo(fxRead) && (existingState.EchoCancellerOnly || !StateStillInstalled(hklm, existingState)))
-                    {
-                        // Equalizer APO was taken off this microphone by another tool, normally its
-                        // Device Selector (or Equalizer APO's uninstaller). Respect that: put back
-                        // whatever is still ours, stop tracking it, and do not attach it again on
-                        // repair. Ticking it in the Device Selector, or reinstalling, filters it again.
-                        if (existingState.EchoCancellerOnly)
-                        {
-                            ReleaseExternal(hklm, state, existingState, report);
-                        }
-                        else
-                        {
-                            ReleaseManaged(hklm, state, existingState, report);
-                        }
-                        MarkReleased(state, endpointId);
-                        report.Messages.Add(
-                            $"Left {displayName} unfiltered: Equalizer APO was removed from it by another tool. " +
-                            "Tick it in Equalizer APO's Device Selector, or run the installer again, to filter it.");
-                    }
-                    else if (StateStillInstalled(hklm, existingState))
-                    {
-                        report.AlreadyAttached++;
-                        report.Messages.Add(existingState.EchoCancellerOnly
-                            ? $"Equalizer APO was attached by its Device Selector: {displayName} (filtering managed)"
-                            : $"Already managed: {displayName}");
-                        TryAddEchoCanceller(hklm, state, existingState, properties, fxRead, report);
-                    }
-                    else if (existingState.EchoCancellerOnly)
-                    {
-                        // Another tool rewrote the mode-effect slot. Restore whatever is still ours and
-                        // forget the record; the next run evaluates the microphone afresh.
-                        ReleaseExternal(hklm, state, existingState, report);
-                        report.Messages.Add($"The echo canceller's slot on {displayName} was changed by another tool; it will be re-evaluated on the next repair.");
-                    }
-                    else
-                    {
-                        // Equalizer APO is still attached but no longer with our values: its Device
-                        // Selector (or a driver update) reinstalled it. That attachment is theirs now;
-                        // keep filtering the microphone through a record that owns only our values.
-                        ConvertToExternal(hklm, state, existingState, report);
-                        report.Messages.Add($"Equalizer APO on {displayName} was reinstalled by another tool; it now owns that attachment and the microphone stays filtered.");
-                    }
-
-                    continue;
-                }
-
-                if (EndpointPlanner.IsOtherNoiseRemovalMicrophone(properties.GetValue(ProductConstants.DeviceName) as string, displayName))
-                {
-                    // A virtual microphone of another noise-removal app (NVIDIA Broadcast, Krisp)
-                    // already carries processed audio; filtering it again would stack suppressors.
-                    report.Messages.Add($"Left {displayName} alone: it is another noise-removal app's virtual microphone.");
-                    continue;
-                }
-
-                var released = state.ReleasedEndpoints.Contains(endpointId, StringComparer.OrdinalIgnoreCase);
-                if (HasEqualizerApo(fxRead))
-                {
-                    if (released)
-                    {
-                        UnmarkReleased(state, endpointId); // ticked again in the Device Selector
-                    }
-                    report.AlreadyAttached++;
-                    report.Messages.Add($"Equalizer APO was already attached: {displayName}");
-                    AdoptExternalEndpoint(hklm, state, endpointId, displayName, sampleRate, properties, fxRead!, report);
-                    continue;
-                }
-                if (released)
-                {
-                    report.Messages.Add($"Left {displayName} unfiltered, as chosen in Equalizer APO's Device Selector.");
-                    continue;
-                }
-
-                var prepared = PrepareEndpoint(
-                    endpointId, displayName, sampleRate, properties, fxRead, hklm, echoContext.Value, out var echo);
-                state.Endpoints.Add(prepared);
-                // The original and intended values must reach durable storage before either
-                // registry key changes, so an interrupted operation can be reversed on next run.
-                stateStore.Save(state); // Write-ahead record before the first registry mutation.
-
                 try
                 {
-                    ApplyPreparedEndpoint(hklm, prepared);
-                    prepared.Pending = false;
-                    stateStore.Save(state);
-                    report.Attached++;
-                    report.Messages.Add($"Attached: {displayName} ({sampleRate} Hz)");
-                    if (echo.ShouldAttach)
+                    if (!AttachEndpoint(hklm, capture, state, endpointId, excluded, explicitChoice, ref choiceEdited, report))
                     {
-                        report.EchoCancellersAttached++;
-                        report.Messages.Add($"Echo cancellation attached: {displayName}");
-                    }
-                    else
-                    {
-                        report.Messages.Add($"Echo cancellation not attached to {displayName}: {echo.Reason}");
+                        again.Add(endpointId);
                     }
                 }
-                catch
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or InvalidOperationException)
                 {
-                    RestoreEndpoint(hklm, prepared, conflictAware: false, report);
-                    state.Endpoints.Remove(prepared);
-                    stateStore.Save(state);
-                    throw;
+                    report.Skipped++;
+                    var message = $"Skipped endpoint {endpointId}: {ex.Message}";
+                    report.Messages.Add(message);
+                    logger.Write(message);
                 }
             }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or InvalidOperationException)
-            {
-                report.Skipped++;
-                var message = $"Skipped endpoint {endpointId}: {ex.Message}";
-                report.Messages.Add(message);
-                logger.Write(message);
-            }
+            round = [.. again];
         }
 
         ReconcileFilteredProperties(hklm, state, report);
+        if (choiceEdited)
+        {
+            MicrophoneChoice.WriteDesired(hklm, excluded);
+        }
+        // Recorded even when an endpoint was skipped: the watcher must not retry a choice forever.
+        // Skipped endpoints are reported and tried again by the next repair.
+        MicrophoneChoice.WriteApplied(hklm, excluded);
         return report;
+    }
+
+    // Returns false when the endpoint's record was dropped and it must be evaluated again.
+    private bool AttachEndpoint(
+        RegistryKey hklm,
+        RegistryKey capture,
+        InstallState state,
+        string endpointId,
+        HashSet<string> excluded,
+        bool explicitChoice,
+        ref bool choiceEdited,
+        OperationReport report)
+    {
+        var existingState = state.Endpoints.FirstOrDefault(
+            item => string.Equals(item.EndpointId, endpointId, StringComparison.OrdinalIgnoreCase));
+        using var endpoint = capture.OpenSubKey(endpointId, writable: false)
+            ?? throw new InvalidOperationException("Endpoint disappeared during enumeration.");
+        using var properties = endpoint.OpenSubKey("Properties", writable: false)
+            ?? throw new InvalidOperationException("Endpoint Properties key is missing.");
+        using var fxRead = endpoint.OpenSubKey("FxProperties", writable: false);
+        var displayName = ReadDisplayName(properties);
+        var sampleRate = ReadSampleRate(properties);
+        var chosenUnfiltered = excluded.Contains(endpointId);
+
+        if (existingState is not null)
+        {
+            if (chosenUnfiltered)
+            {
+                // Chosen in the tray icon or setup: put back everything of ours and stop tracking it.
+                Release(hklm, state, existingState, report);
+                MarkReleased(state, endpointId, HasEqualizerApo(hklm, endpointId));
+                report.Messages.Add($"Stopped filtering {displayName}, as chosen; its own settings are back.");
+            }
+            else if (!HasEqualizerApo(fxRead) && (existingState.EchoCancellerOnly || !StateStillInstalled(hklm, existingState)))
+            {
+                // Equalizer APO was taken off this microphone by another tool, normally its Device
+                // Selector (or Equalizer APO's uninstaller). Put back whatever is still ours.
+                Release(hklm, state, existingState, report);
+                if (explicitChoice)
+                {
+                    // Setup filters every microphone chosen for filtering, this one included.
+                    report.Messages.Add($"Equalizer APO had been removed from {displayName}; filtering it again, as chosen.");
+                    return false;
+                }
+                // An untick is a choice to leave it unfiltered: record it where the tray icon and
+                // setup show it, so ticking it there filters it again.
+                MarkReleased(state, endpointId, withEqualizerApo: false);
+                excluded.Add(endpointId);
+                choiceEdited = true;
+                report.Messages.Add(
+                    $"Left {displayName} unfiltered: it was unticked in Equalizer APO's Device Selector. " +
+                    "Tick it in the tray icon's Microphones menu to filter it again.");
+            }
+            else if (StateStillInstalled(hklm, existingState))
+            {
+                report.AlreadyAttached++;
+                report.Messages.Add(existingState.EchoCancellerOnly
+                    ? $"Equalizer APO was attached by its Device Selector: {displayName} (filtering managed)"
+                    : $"Already managed: {displayName}");
+                TryAddEchoCanceller(hklm, state, existingState, properties, fxRead, report);
+            }
+            else if (existingState.EchoCancellerOnly)
+            {
+                // Another tool rewrote the mode-effect slot. Restore whatever is still ours, forget the
+                // record, and evaluate the microphone afresh.
+                ReleaseExternal(hklm, state, existingState, report);
+                report.Messages.Add($"The echo canceller's slot on {displayName} was changed by another tool; evaluating it again.");
+                return false;
+            }
+            else
+            {
+                // Equalizer APO is still attached but no longer with our values: its Device
+                // Selector (or a driver update) reinstalled it. That attachment is theirs now;
+                // keep filtering the microphone through a record that owns only our values.
+                ConvertToExternal(hklm, state, existingState, report);
+                report.Messages.Add($"Equalizer APO on {displayName} was reinstalled by another tool; it now owns that attachment and the microphone stays filtered.");
+            }
+
+            return true;
+        }
+
+        if (EndpointPlanner.IsOtherNoiseRemovalMicrophone(properties.GetValue(ProductConstants.DeviceName) as string, displayName))
+        {
+            // A virtual microphone of another noise-removal app (NVIDIA Broadcast, Krisp)
+            // already carries processed audio; filtering it again would stack suppressors.
+            report.Messages.Add($"Left {displayName} alone: it is another noise-removal app's virtual microphone.");
+            return true;
+        }
+
+        var hasEqualizerApo = HasEqualizerApo(fxRead);
+        var released = state.ReleasedEndpoints.Contains(endpointId, StringComparer.OrdinalIgnoreCase);
+        if (chosenUnfiltered)
+        {
+            var tickedInDeviceSelector = released
+                && hasEqualizerApo
+                && !explicitChoice
+                && !state.ReleasedWithEqualizerApo.Contains(endpointId, StringComparer.OrdinalIgnoreCase);
+            if (!tickedInDeviceSelector)
+            {
+                MarkReleased(state, endpointId, hasEqualizerApo);
+                report.Messages.Add(hasEqualizerApo
+                    ? $"Left {displayName} unfiltered, as chosen (Equalizer APO's Device Selector attached it; noise suppression skips it)."
+                    : $"Left {displayName} unfiltered, as chosen.");
+                return true;
+            }
+            // Equalizer APO appeared on it since it was left unfiltered: it was ticked in the Device
+            // Selector, which is a choice to filter it.
+            excluded.Remove(endpointId);
+            choiceEdited = true;
+            report.Messages.Add($"{displayName} was ticked in Equalizer APO's Device Selector; filtering it.");
+        }
+        if (released)
+        {
+            UnmarkReleased(state, endpointId);
+        }
+
+        if (hasEqualizerApo)
+        {
+            report.AlreadyAttached++;
+            report.Messages.Add($"Equalizer APO was already attached: {displayName}");
+            AdoptExternalEndpoint(hklm, state, endpointId, displayName, sampleRate, properties, fxRead!, report);
+            return true;
+        }
+
+        var prepared = PrepareEndpoint(
+            endpointId, displayName, sampleRate, properties, fxRead, hklm, echoContext.Value, out var echo);
+        state.Endpoints.Add(prepared);
+        // The original and intended values must reach durable storage before either
+        // registry key changes, so an interrupted operation can be reversed on next run.
+        stateStore.Save(state); // Write-ahead record before the first registry mutation.
+
+        try
+        {
+            ApplyPreparedEndpoint(hklm, prepared);
+            prepared.Pending = false;
+            stateStore.Save(state);
+            report.Attached++;
+            report.Messages.Add($"Attached: {displayName} ({sampleRate} Hz)");
+            if (echo.ShouldAttach)
+            {
+                report.EchoCancellersAttached++;
+                report.Messages.Add($"Echo cancellation attached: {displayName}");
+            }
+            else
+            {
+                report.Messages.Add($"Echo cancellation not attached to {displayName}: {echo.Reason}");
+            }
+        }
+        catch
+        {
+            RestoreEndpoint(hklm, prepared, conflictAware: false, report);
+            state.Endpoints.Remove(prepared);
+            stateStore.Save(state);
+            throw;
+        }
+        return true;
+    }
+
+    // Stops filtering a tracked microphone: everything still ours is put back, nothing else.
+    private void Release(RegistryKey hklm, InstallState state, EndpointState endpoint, OperationReport report)
+    {
+        if (endpoint.EchoCancellerOnly)
+        {
+            ReleaseExternal(hklm, state, endpoint, report);
+        }
+        else
+        {
+            ReleaseManaged(hklm, state, endpoint, report);
+        }
+        report.Released++;
     }
 
     // Every microphone this product filters carries the FILTERED name and does not advertise raw
@@ -610,18 +693,38 @@ public sealed class EndpointRegistry
         }
     }
 
-    private void MarkReleased(InstallState state, string endpointId)
+    // Records a microphone as left unfiltered, and whether Equalizer APO is on it right now (only
+    // Equalizer APO appearing later counts as a Device Selector tick).
+    private void MarkReleased(InstallState state, string endpointId, bool withEqualizerApo)
     {
+        var changed = false;
         if (!state.ReleasedEndpoints.Contains(endpointId, StringComparer.OrdinalIgnoreCase))
         {
             state.ReleasedEndpoints.Add(endpointId);
+            changed = true;
+        }
+        var listed = state.ReleasedWithEqualizerApo.Contains(endpointId, StringComparer.OrdinalIgnoreCase);
+        if (withEqualizerApo && !listed)
+        {
+            state.ReleasedWithEqualizerApo.Add(endpointId);
+            changed = true;
+        }
+        else if (!withEqualizerApo && listed)
+        {
+            state.ReleasedWithEqualizerApo.RemoveAll(id => string.Equals(id, endpointId, StringComparison.OrdinalIgnoreCase));
+            changed = true;
+        }
+        if (changed)
+        {
             stateStore.Save(state);
         }
     }
 
     private void UnmarkReleased(InstallState state, string endpointId)
     {
-        if (state.ReleasedEndpoints.RemoveAll(id => string.Equals(id, endpointId, StringComparison.OrdinalIgnoreCase)) > 0)
+        var removed = state.ReleasedEndpoints.RemoveAll(id => string.Equals(id, endpointId, StringComparison.OrdinalIgnoreCase))
+            + state.ReleasedWithEqualizerApo.RemoveAll(id => string.Equals(id, endpointId, StringComparison.OrdinalIgnoreCase));
+        if (removed > 0)
         {
             stateStore.Save(state);
         }
@@ -1106,6 +1209,12 @@ public sealed class EndpointRegistry
             return string.Equals(value, ProductConstants.EqualizerApoPreMixClsid, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, ProductConstants.EqualizerApoPostMixClsid, StringComparison.OrdinalIgnoreCase);
         });
+    }
+
+    private static bool HasEqualizerApo(RegistryKey hklm, string endpointId)
+    {
+        using var fx = hklm.OpenSubKey($@"{ProductConstants.CaptureRoot}\{endpointId}\FxProperties", writable: false);
+        return HasEqualizerApo(fx);
     }
 
     private static bool HasValue(RegistryKey? key, string name) =>

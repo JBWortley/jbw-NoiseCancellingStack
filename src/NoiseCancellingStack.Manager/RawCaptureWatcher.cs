@@ -40,7 +40,8 @@ public static class RawCaptureWatcher
         // Kept open for the watcher's lifetime: closing a watched key signals its event.
         RegistryKey? control = null;
         var lastRestart = DateTime.MinValue;
-        logger.Write("Watching filtered microphones and the tray icon's filtering switch.");
+        var choiceRetry = new RetrySchedule();
+        logger.Write("Watching filtered microphones and the tray icon's filtering switch and microphone choice.");
 
         // A registration stays pending until it fires, so each key is re-armed only after its event
         // was consumed; re-arming on every timeout would accumulate registrations in the kernel.
@@ -67,6 +68,10 @@ public static class RawCaptureWatcher
                 if (ApplyFilteringChoice(hklm, stateStore, logger, ref lastRestart, cancellation))
                 {
                     continue; // re-read at once in case the user toggled again meanwhile
+                }
+                if (ApplyMicrophoneChoice(hklm, stateStore, logger, ref lastRestart, ref choiceRetry, cancellation))
+                {
+                    continue;
                 }
                 Scan(hklm, stateStore, logger);
                 switch (WaitHandle.WaitAny([captureChanged, controlChanged, cancellation.WaitHandle], SafetyScanInterval))
@@ -138,6 +143,89 @@ public static class RawCaptureWatcher
         {
             logger.Write($"Could not apply the tray icon's filtering choice; will retry: {ex.Message}");
             return false;
+        }
+    }
+
+    // When a repair cannot apply the choice, wait 1, 2, 4 ... up to 60 minutes before the next try,
+    // so a persistent failure never turns into a repair (and a safety backup) every minute.
+    private struct RetrySchedule
+    {
+        public DateTime NotBefore;
+        public TimeSpan Delay;
+
+        public void Succeeded() => (NotBefore, Delay) = (DateTime.MinValue, TimeSpan.Zero);
+
+        public void Failed()
+        {
+            Delay = Delay == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(Delay.Ticks * 2, TimeSpan.FromMinutes(60).Ticks));
+            NotBefore = DateTime.UtcNow + Delay;
+        }
+    }
+
+    // Applies a new choice of microphones from the tray icon by running a repair, which attaches the
+    // chosen microphones, releases the others, updates the noise-suppression block and restarts
+    // Windows Audio when anything changed. It takes the operation lock only if it is free; an
+    // install, repair or uninstall in progress applies the choice itself or is followed by a retry.
+    private static bool ApplyMicrophoneChoice(
+        RegistryKey hklm,
+        InstallStateStore stateStore,
+        OperationLogger logger,
+        ref DateTime lastRestart,
+        ref RetrySchedule retry,
+        CancellationToken cancellation)
+    {
+        if (DateTime.UtcNow < retry.NotBefore || !MicrophoneChoice.IsPending(hklm))
+        {
+            return false;
+        }
+        var wait = lastRestart + RestartSpacing - DateTime.UtcNow;
+        if (wait > TimeSpan.Zero && cancellation.WaitHandle.WaitOne(wait))
+        {
+            return false;
+        }
+
+        Mutex? mutex = null;
+        var owned = false;
+        try
+        {
+            mutex = new Mutex(initiallyOwned: false, ProductConstants.OperationMutexName);
+            try
+            {
+                owned = mutex.WaitOne(TimeSpan.Zero);
+            }
+            catch (AbandonedMutexException)
+            {
+                owned = true; // the journal lets this repair recover the interrupted operation
+            }
+            if (!owned)
+            {
+                return false; // the running operation reads the choice too; the next pass checks again
+            }
+
+            logger.Write("Applying the microphone choice from the tray icon.");
+            var report = new InstallerEngine(stateStore, logger).InstallOrRepair(createMaintenanceTask: false, forceAudioRestart: false);
+            foreach (var message in report.Messages)
+            {
+                logger.Write(message);
+            }
+            lastRestart = DateTime.UtcNow;
+            retry.Succeeded();
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Whatever failed, the watcher keeps running: it also keeps raw capture disabled.
+            retry.Failed();
+            logger.Write($"Could not apply the tray icon's microphone choice; will retry in {retry.Delay.TotalMinutes:0} minute(s): {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            if (owned)
+            {
+                mutex!.ReleaseMutex();
+            }
+            mutex?.Dispose();
         }
     }
 

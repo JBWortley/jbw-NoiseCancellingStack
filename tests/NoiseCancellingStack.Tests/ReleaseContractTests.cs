@@ -96,15 +96,39 @@ public sealed class ReleaseContractTests
             var end = text.IndexOf("\n      end;", start, StringComparison.Ordinal);
             return text[start..end];
         }
-        // Hard failure (1) and our own value left unrestored (3) keep the manager for recovery...
-        Assert.Contains("Abort;", Block(step, "if ResultCode = 1 then"), StringComparison.Ordinal);
+        // Hard failure (1), any code the manager never returns (a crash), and our own value left
+        // unrestored (3) keep the manager for recovery...
+        Assert.Contains("Abort;", Block(step, "if (ResultCode <> 0) and (ResultCode <> 2) and (ResultCode <> 3) then"), StringComparison.Ordinal);
         Assert.Contains("Abort;", Block(step, "if ResultCode = 3 then"), StringComparison.Ordinal);
+        Assert.DoesNotContain("if ResultCode = 1 then", step, StringComparison.Ordinal);
         // ...but settings another program changed (2) must never trap the user in the installation.
         Assert.DoesNotContain("Abort", Block(step, "if ResultCode = 2 then"), StringComparison.Ordinal);
+        Assert.Contains("Microphone manager uninstall finished with exit code %d.", step, StringComparison.Ordinal);
 
         var program = string.Concat(Read("src", "NoiseCancellingStack.Manager", "Program.cs").Where(c => !char.IsWhiteSpace(c)));
         Assert.Contains("report.RollbackIncomplete?ExitRollbackIncomplete:report.HasWarnings?ExitWarnings:ExitSuccess", program, StringComparison.Ordinal);
         Assert.Contains("ExitRollbackIncomplete=3", program, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Installer_NeverBlocksAnUnattendedRunOnADialog()
+    {
+        var installer = Read("installer", "NoiseCancellingStack.iss");
+        // Every dialog honours /SUPPRESSMSGBOXES, except the NVIDIA Broadcast question, which is
+        // only reached when setup is not silent.
+        var plain = installer.Split("MsgBox(").Skip(1).Count() - installer.Split("SuppressibleMsgBox(").Skip(1).Count();
+        Assert.Equal(1, plain);
+        Assert.Contains("if MsgBox(NvidiaBroadcastWarningText(), mbError, MB_YESNO) = IDNO then", installer, StringComparison.Ordinal);
+        // The manager's outcome reaches the /LOG file of an unattended install.
+        Assert.Contains("Microphone manager install finished with exit code %d.", installer, StringComparison.Ordinal);
+
+        // Equalizer APO's installer hangs forever in session 0 (SYSTEM deployments): setup must
+        // refuse before running it, and only when it would have to run it.
+        var prepare = installer[installer.IndexOf("function PrepareToInstall", StringComparison.Ordinal)..];
+        var guard = prepare.IndexOf("if RunsInServiceSession() then", StringComparison.Ordinal);
+        Assert.True(guard > prepare.IndexOf("if Version = '' then", StringComparison.Ordinal), "The session 0 guard must apply only when Equalizer APO is absent.");
+        Assert.True(guard < prepare.IndexOf("ExtractTemporaryFile(ApoInstallerName)", StringComparison.Ordinal), "The session 0 guard must run before Equalizer APO's installer.");
+        Assert.Contains("(SessionId = 0)", installer, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -153,6 +177,10 @@ public sealed class ReleaseContractTests
         var launch = installer.IndexOf("ExtractTemporaryFile(ApoInstallerName)", StringComparison.Ordinal);
         Assert.True(note >= 0 && note < launch, "The Device Selector note must come before Equalizer APO's installer runs.");
         Assert.Contains("Leave your speakers and headphones unticked", installer, StringComparison.Ordinal);
+        // Equalizer APO disables OK until a tick changes, so "close it with OK" made people tick
+        // devices. The note must send them to Cancel.
+        Assert.Contains("Do not tick anything there. Click Cancel.", installer, StringComparison.Ordinal);
+        Assert.DoesNotContain("with OK and answer", installer, StringComparison.Ordinal);
     }
 
     [Fact]

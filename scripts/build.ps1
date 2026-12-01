@@ -2,7 +2,11 @@
 [CmdletBinding()]
 param(
     [switch]$SkipTests,
-    [switch]$SkipSourceBundle
+    [switch]$SkipSourceBundle,
+    # Release step after the clean-machine test (tests\clean-machine): keep the installer that passed,
+    # since an Inno Setup build is not byte-reproducible, and regenerate only the corresponding-source
+    # archives and SHA256SUMS.txt from the committed tree.
+    [switch]$SourceBundleOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -171,8 +175,33 @@ function Expand-ZipEntry {
     }
 }
 
+function Write-Checksums {
+    $checksums = Get-ChildItem -LiteralPath $dist -File |
+        Where-Object Name -ne 'SHA256SUMS.txt' |
+        Sort-Object Name |
+        ForEach-Object {
+        "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+    }
+    $checksums | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
+}
+
 foreach ($descriptor in $files) { Get-VerifiedFile $descriptor }
 foreach ($descriptor in $sourceFiles) { Get-VerifiedFile $descriptor }
+
+if ($SourceBundleOnly) {
+    $testedInstaller = Join-Path $dist "NoiseCancellingStack-Setup-$appVersion.exe"
+    if (-not (Test-Path -LiteralPath $testedInstaller)) { throw "SourceBundleOnly needs the tested installer at $testedInstaller." }
+    Get-ChildItem -LiteralPath $dist -File | Where-Object Name -ne (Split-Path -Leaf $testedInstaller) | Remove-Item -Force
+    foreach ($descriptor in $sourceFiles) {
+        Copy-Item -LiteralPath $descriptor.Path -Destination $dist -Force
+    }
+    New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
+    New-ProjectSourceArchive
+    Write-Checksums
+    Write-Output "Source bundle and checksums regenerated beside the tested installer: $dist"
+    Get-ChildItem -LiteralPath $dist -File | Select-Object Name,Length,LastWriteTime
+    return
+}
 
 Reset-BuildDirectory -Path $artifacts -ExpectedLeaf 'artifacts'
 Reset-BuildDirectory -Path $dist -ExpectedLeaf 'dist'
@@ -277,13 +306,7 @@ if (-not $SkipSourceBundle) {
     New-ProjectSourceArchive
 }
 
-$checksums = Get-ChildItem -LiteralPath $dist -File |
-    Where-Object Name -ne 'SHA256SUMS.txt' |
-    Sort-Object Name |
-    ForEach-Object {
-    "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-}
-$checksums | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
+Write-Checksums
 
 Write-Output "Build complete: $dist"
 Get-ChildItem -LiteralPath $dist -File | Select-Object Name,Length,LastWriteTime

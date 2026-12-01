@@ -155,7 +155,10 @@ The installer is currently unsigned, so Windows SmartScreen may display **Unknow
 
 The package is fully offline. If Equalizer APO is absent, setup installs the bundled, hash-pinned 1.4.2 x64 package. If another Equalizer APO version is already present, setup stops instead of silently replacing or downgrading it.
 
-**Equalizer APO's Device Selector.** When setup installs Equalizer APO, Equalizer APO's own installer opens its **Device Selector** window, and it always does, even for a silent install. You do not need to select anything there:
+**Deploying as SYSTEM (Intune, SCCM, PsExec -s).** Equalizer APO's own installer needs a signed-in user, because it opens windows. So when Equalizer APO is absent, setup refuses to run as SYSTEM: it exits with code 7, writes the reason to its log, and changes nothing. Before this check existed, such a deployment hung forever. Install Equalizer APO 1.4.2 first, or run setup while signed in. When Equalizer APO is already installed, setup never runs its installer, so this check doesn't apply. SYSTEM deployments haven't been tested beyond this check.
+
+**Equalizer APO's Device Selector.** When setup installs Equalizer APO, Equalizer APO's own installer opens its **Device Selector** window, and it always does, even for a silent install. Don't tick anything there:
+- Click **Cancel**. Its **OK** button stays greyed out until something is ticked, which is expected. Then click **OK** in the two small windows that follow (a device test and an info box). Equalizer APO still finishes installing.
 - Noise Cancelling Stack attaches to every microphone itself afterwards, including any you tick.
 - Leave speakers and headphones unticked. Equalizer APO attaches to whatever you tick there, but Noise Cancelling Stack's configuration only processes microphones, and setup removes Equalizer APO's demo settings (a −6 dB preamp and a bass boost) that would otherwise change every device it is attached to.
 - To take Equalizer APO off a speaker you ticked, reopen **Device Selector** from the Start menu (Equalizer APO folder) and untick it.

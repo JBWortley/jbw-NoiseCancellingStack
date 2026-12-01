@@ -1,11 +1,16 @@
 # Changelog
 
-## 1.2.1 (unreleased)
+## 1.2.1 (2026-12-01, pre-release)
+
+Verified on a clean Windows 11 machine (Windows Sandbox, `tests\clean-machine`): all 134 checks passed for the staff path, Equalizer APO's Device Selector tick and untick, and three uninstall/reinstall cycles. After the final uninstall, the endpoints matched their state before the reinstall exactly.
 
 - Fixed: a microphone ticked in Equalizer APO's Device Selector, which Equalizer APO's own installer always opens, was not labelled FILTERED, kept advertising raw capture (so Chromium-based call apps bypassed its filters), and got echo cancellation only in some cases. Such microphones are now tracked like every other filtered microphone. The record never owns an Equalizer APO value and is released if Equalizer APO is taken off the microphone.
 - Fixed: Equalizer APO's untouched demo configuration (−6 dB preamp, bass-boost include, flat graphic EQ) stayed active beside the managed block. It made microphones quieter and changed any speaker ticked in the Device Selector. Setup now replaces it, after backing it up, and keeps a configuration the user edited.
 - Fixed: uninstall was cancelled whenever another program, typically Equalizer APO's Device Selector, had changed a microphone setting after installation. It now leaves those settings as they are, reports them, removes any remaining reference to the echo canceller, archives the journal with the backups, and finishes. It stops (exit code 3) only if one of this product's own values cannot be restored.
-- Setup explains Equalizer APO's Device Selector before it opens: nothing needs to be selected, and speakers should stay unticked.
+- Uninstall also stops, keeping the repair tools and journal, when the manager crashes or returns a code it never uses; previously only exit code 1 stopped it.
+- Setup refuses (exit code 7, nothing changed) to install Equalizer APO from session 0, such as a SYSTEM deployment through Intune or SCCM. Equalizer APO's installer cannot run there: its Device Selector closes at once, and its update checker waits forever on an error box nobody can see. With Equalizer APO already installed, its installer never runs and the check does not apply.
+- Setup and uninstall write the manager's exit code to their `/LOG` file, and every dialog except the interactive NVIDIA Broadcast question honours `/SUPPRESSMSGBOXES`, so an unattended deployment never waits on a hidden message box.
+- Setup explains Equalizer APO's Device Selector before it opens: tick nothing and click Cancel (its OK button stays disabled until something is ticked, which led people to tick devices just to close it), and keep speakers unticked.
 - Equalizer APO's Device Selector is respected after installation, with no conflict reported:
   - Reinstalling Equalizer APO on a managed microphone hands that attachment to it, and the microphone stays filtered.
   - Unticking a microphone leaves it unfiltered on later repairs.

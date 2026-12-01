@@ -210,6 +210,20 @@ begin
   end;
 end;
 
+function GetCurrentProcessId(): Cardinal;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+function ProcessIdToSessionId(ProcessId: Cardinal; var SessionId: Cardinal): Integer;
+  external 'ProcessIdToSessionId@kernel32.dll stdcall';
+
+{ Session 0 hosts services and SYSTEM deployments (Intune, SCCM, PsExec -s); no user can see a
+  window there. }
+function RunsInServiceSession(): Boolean;
+var
+  SessionId: Cardinal;
+begin
+  Result := (ProcessIdToSessionId(GetCurrentProcessId(), SessionId) <> 0) and (SessionId = 0);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Version: String;
@@ -222,15 +236,32 @@ begin
     silently replacing an existing system-wide audio engine is not a safe compatibility policy. }
   if Version = '' then
   begin
+    { Equalizer APO's installer needs a signed-in user: its Device Selector closes at once in
+      session 0, and its UpdateChecker -i cannot schedule its sign-in task for SYSTEM and then
+      waits forever on an error box nobody can see (verified in Windows Sandbox). Refuse before
+      changing anything instead of hanging an unattended deployment. With Equalizer APO already
+      installed, setup never runs its installer and works in session 0. }
+    if RunsInServiceSession() then
+    begin
+      Result := 'Equalizer APO is not installed, and its installer needs a signed-in user (it opens windows that ' +
+        'nobody can answer in a SYSTEM or service deployment). Run this setup while signed in, or install ' +
+        'Equalizer APO ' + RequiredApoVersion + ' first. Nothing was changed.';
+      Log(Result);
+      exit;
+    end;
     { Equalizer APO's own installer always opens its Device Selector, even when run silently. Its
       choices do not matter here: the manager attaches every microphone itself and never processes
-      speakers, so say so before the window appears. }
+      speakers, so say so before the window appears. Its OK button stays disabled until a tick
+      changes (DeviceSelector::updateButtons), so on a fresh machine Cancel is the way out; in /i
+      mode Cancel still runs its device test and info box and lets its installer finish. Telling
+      people to press OK made them tick devices just to enable it. }
     SuppressibleMsgBox(
       'Equalizer APO, the audio engine Noise Cancelling Stack uses, is installed next, and it opens ' +
       'its own "Device Selector" window.' + #13#10#13#10 +
-      'You do not need to select anything there. Noise Cancelling Stack filters every microphone ' +
-      'automatically afterwards. Leave your speakers and headphones unticked, then close the window ' +
-      'with OK and answer its follow-up questions.',
+      'Do not tick anything there. Click Cancel. Its OK button stays greyed out until something is ' +
+      'ticked, and that is expected. Then click OK in the two small windows that follow.' + #13#10#13#10 +
+      'Noise Cancelling Stack filters every microphone automatically afterwards. ' +
+      'Leave your speakers and headphones unticked.',
       mbInformation,
       MB_OK,
       IDOK);
@@ -299,25 +330,31 @@ begin
       ewWaitUntilTerminated,
       ResultCode) then
     begin
-      MsgBox(
+      Log('The microphone manager could not start.');
+      SuppressibleMsgBox(
         'The microphone manager could not start. Use the Repair shortcut after setup and consult the local logs.',
         mbError,
-        MB_OK);
+        MB_OK,
+        IDOK);
     end
-    else if (ResultCode <> 0) and (ResultCode <> 2) then
+    else
     begin
-      MsgBox(
-        Format('Microphone setup failed with exit code %d. Use the Repair shortcut and consult the local logs.', [ResultCode]),
-        mbError,
-        MB_OK);
-    end
-    else if ResultCode = 2 then
-    begin
-      MsgBox(
-        'Noise cancellation was installed, but one or more endpoints were skipped safely. ' +
-        'Open Logs and backups from the Start menu for details.',
-        mbInformation,
-        MB_OK);
+      { Logged so an unattended deployment's /LOG shows the outcome; the boxes are suppressible so
+        /SUPPRESSMSGBOXES never leaves a silent install waiting on a dialog. }
+      Log(Format('Microphone manager install finished with exit code %d.', [ResultCode]));
+      if (ResultCode <> 0) and (ResultCode <> 2) then
+        SuppressibleMsgBox(
+          Format('Microphone setup failed with exit code %d. Use the Repair shortcut and consult the local logs.', [ResultCode]),
+          mbError,
+          MB_OK,
+          IDOK)
+      else if ResultCode = 2 then
+        SuppressibleMsgBox(
+          'Noise cancellation was installed, but one or more endpoints were skipped safely. ' +
+          'Open Logs and backups from the Start menu for details.',
+          mbInformation,
+          MB_OK,
+          IDOK);
     end;
 
     { The replacements are in place and the manager has restarted Windows Audio, so the old
@@ -374,13 +411,21 @@ begin
         ewWaitUntilTerminated,
         ResultCode) then
       begin
-        MsgBox('Safe microphone rollback could not start. Uninstall has been cancelled.', mbError, MB_OK);
+        Log('Safe microphone rollback could not start; uninstall cancelled.');
+        SuppressibleMsgBox('Safe microphone rollback could not start. Uninstall has been cancelled.', mbError, MB_OK, IDOK);
         Abort;
       end;
+      Log(Format('Microphone manager uninstall finished with exit code %d.', [ResultCode]));
 
-      if ResultCode = 1 then
+      { 1, or any code the manager never returns (a crash): nothing proves the rollback finished,
+        so keep the manager and its journal for repair instead of deleting them. }
+      if (ResultCode <> 0) and (ResultCode <> 2) and (ResultCode <> 3) then
       begin
-        MsgBox('Safe microphone rollback failed. Uninstall has been cancelled; consult the local logs.', mbError, MB_OK);
+        SuppressibleMsgBox(
+          Format('Safe microphone rollback failed (exit code %d). Uninstall has been cancelled; consult the local logs.', [ResultCode]),
+          mbError,
+          MB_OK,
+          IDOK);
         Abort;
       end;
 
@@ -388,12 +433,13 @@ begin
         manager installed so the recovery journal and repair command remain usable. }
       if ResultCode = 3 then
       begin
-        MsgBox(
+        SuppressibleMsgBox(
           'A microphone setting could not be restored, so uninstall has been cancelled to keep the ' +
           'recovery tools available. Run "Repair all microphones" from the Start menu, then try again; ' +
           'details are under "Logs and backups".',
           mbError,
-          MB_OK);
+          MB_OK,
+          IDOK);
         Abort;
       end;
 

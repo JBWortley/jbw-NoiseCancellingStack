@@ -25,6 +25,7 @@
 - Never uninstall Equalizer APO automatically.
 - Never download code on a coworker's machine; the release installer is offline.
 - Never trust a nonempty pre-existing state journal unless the protected Equalizer APO configuration proves it belongs to an earlier installation.
+- Never remove the manager unless its rollback reported success (exit code 0 or 2). Exit code 1, 3, or any code it never returns (a crash) cancels the uninstall and keeps the manager and journal for repair.
 - Never remove the manager while one of this product's own values could not be restored (exit code 3). A value another program changed after installation is preserved and reported, and does not block uninstall. Before the echo canceller is unregistered, remove any MFX value that still names its CLSID. Archive the journal of preserved endpoints with the backups so a later installation starts clean.
 - Never let Equalizer APO's shipped demo configuration (−6 dB preamp, bass-boost include) stay active beside the managed block: replace it when it is byte-for-byte untouched, after backing it up, and keep any configuration the user edited.
 - Treat microphones attached by Equalizer APO's Device Selector like every other filtered microphone (FILTERED name, raw capture off, echo canceller where eligible), through records that never own an Equalizer APO value.
@@ -34,6 +35,8 @@
 - Install only on x64 Windows. Windows on Arm cannot load the x64 effects into its audio engine.
 - Accept Equalizer APO 1.4.2 and later 1.4 releases. Turn off Equalizer APO's update check when setup installed Equalizer APO.
 - Allow one setup or uninstall at a time (SetupMutex).
+- Never start Equalizer APO's installer from session 0 (SYSTEM or service deployments), where its windows cannot be answered and it hangs. Refuse before changing anything.
+- Never let an unattended run wait on a dialog: every message box except the interactive NVIDIA Broadcast question honours `/SUPPRESSMSGBOXES`, and the manager's exit codes go to the setup log.
 
 Known boundary: an endpoint that denies the documented registry write is skipped and reported. The manager does not seize ownership or broaden its ACL. This is safer than forcing installation at the cost of not supporting every vendor driver.
 
